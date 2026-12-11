@@ -2,7 +2,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CURRICULUM, TOTAL_PHASES, MAX_WEEKLY_HOURS, WEEKS_PER_SEMESTER, REQUIRED_ELECTIVE_HOURS, MAX_COMPLEMENTARY_HOURS } from './constants';
-import { analyzeAll, getSubjectByCode, calculateMinimumSemesters, suggestNextSemester, simulateFutureSemesters } from './utils';
+import { analyzeAll, getSubjectByCode, calculateMinimumSemesters, suggestNextSemester, simulateFutureSemesters, parseUfscHistoryText } from './utils';
 import { SubjectAnalysis, UserSession, Elective } from './types';
 import { 
   CheckCircle2, 
@@ -222,7 +222,70 @@ const AuthService = {
 
   logout: () => {
     localStorage.removeItem('civil_tracker_active_user');
+  },
+
+  importFromHistory: async (
+    matricula: string,
+    approvedCodes: string[],
+    importedElectives: { name: string; hours: number; code: string }[]
+  ): Promise<UserSession> => {
+    const existing = await AuthService.login(matricula);
+    const mergedCodes = Array.from(new Set([...existing.completedCodes, ...approvedCodes]));
+
+    const existingNames = new Set(existing.electives.map(e => e.name.toLowerCase()));
+    const newElectives: Elective[] = [...existing.electives];
+    for (const el of importedElectives) {
+      if (!existingNames.has(el.name.toLowerCase())) {
+        newElectives.push({
+          id: `${Date.now()}-${el.code}`,
+          name: el.name,
+          hours: el.hours,
+          type: 'discipline',
+        });
+      }
+    }
+
+    const updated: UserSession = {
+      ...existing,
+      completedCodes: mergedCodes,
+      electives: newElectives,
+      lastLogin: new Date(),
+    };
+
+    await AuthService.saveProgress(
+      updated.username,
+      updated.completedCodes,
+      updated.electives,
+      updated.partialInternshipHours ?? 0,
+      updated.plannedCodes ?? []
+    );
+    return updated;
   }
+};
+
+const extractTextFromPdf = async (file: File): Promise<string> => {
+  const win = window as unknown as { pdfjsLib?: any };
+  if (!win.pdfjsLib) {
+    await new Promise<void>((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+      script.onload = () => resolve();
+      script.onerror = () => reject(new Error('Falha ao carregar leitor de PDF.'));
+      document.head.appendChild(script);
+    });
+    win.pdfjsLib.GlobalWorkerOptions.workerSrc =
+      'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  }
+
+  const buffer = await file.arrayBuffer();
+  const pdf = await win.pdfjsLib.getDocument({ data: buffer }).promise;
+  let fullText = '';
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const page = await pdf.getPage(i);
+    const content = await page.getTextContent();
+    fullText += content.items.map((item: { str?: string }) => item.str ?? '').join(' ') + '\n';
+  }
+  return fullText;
 };
 
 // --- COMPONENTS ---
@@ -631,6 +694,28 @@ const RecommendationsView = ({
                         <Plus size={16} /> Adicionar Personalizado
                      </button>
                    </form>
+
+          <div className="mt-5 pt-5 border-t border-slate-700/60">
+            <input
+              ref={pdfInputRef}
+              type="file"
+              accept="application/pdf"
+              onChange={handlePdfImport}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => pdfInputRef.current?.click()}
+              className="w-full bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 font-semibold py-2.5 px-4 rounded-lg border border-slate-600/60 transition-all flex items-center justify-center gap-2 text-sm"
+            >
+              <BookOpen size={16} />
+              Importar Histórico UFSC (PDF)
+            </button>
+            {importError && (
+              <p className="mt-2 text-xs text-amber-400 text-center">{importError}</p>
+            )}
+          </div>
                 </div>
                 
                 {complementaryHours > MAX_COMPLEMENTARY_HOURS && (
@@ -912,6 +997,8 @@ const App: React.FC = () => {
   const [user, setUser] = useState<UserSession | null>(null);
   const [usernameInput, setUsernameInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const pdfInputRef = useRef<HTMLInputElement>(null);
   const [isCheckingSession, setIsCheckingSession] = useState(true); // New state to prevent flash
   const [completedCodes, setCompletedCodes] = useState<Set<string>>(new Set());
   const [electives, setElectives] = useState<Elective[]>([]);
@@ -992,6 +1079,36 @@ const App: React.FC = () => {
       setPartialInternshipHours(session.partialInternshipHours || 0);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handlePdfImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportError(null);
+    setLoading(true);
+    try {
+      const text = await extractTextFromPdf(file);
+      const parsed = parseUfscHistoryText(text);
+      if (!parsed.matricula) {
+        setImportError('Não foi possível encontrar a matrícula no PDF. Verifique se é o Histórico Síntese da UFSC.');
+        return;
+      }
+      const session = await AuthService.importFromHistory(
+        parsed.matricula,
+        parsed.approvedCodes,
+        parsed.electives
+      );
+      setUser(session);
+      setCompletedCodes(new Set(session.completedCodes));
+      setElectives(session.electives || []);
+      setPartialInternshipHours(session.partialInternshipHours || 0);
+    } catch (err) {
+      console.error('Erro ao importar histórico PDF', err);
+      setImportError('Erro ao ler o PDF. Tente novamente ou acesse pela matrícula.');
+    } finally {
+      setLoading(false);
+      if (pdfInputRef.current) pdfInputRef.current.value = '';
     }
   };
 
@@ -1133,6 +1250,28 @@ const App: React.FC = () => {
               {loading ? <Loader2 className="animate-spin" /> : 'Acessar'}
             </button>
           </form>
+
+          <div className="mt-5 pt-5 border-t border-slate-700/60">
+            <input
+              ref={pdfInputRef}
+              type="file"
+              accept="application/pdf"
+              onChange={handlePdfImport}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => pdfInputRef.current?.click()}
+              className="w-full bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 font-semibold py-2.5 px-4 rounded-lg border border-slate-600/60 transition-all flex items-center justify-center gap-2 text-sm"
+            >
+              <BookOpen size={16} />
+              Importar Histórico UFSC (PDF)
+            </button>
+            {importError && (
+              <p className="mt-2 text-xs text-amber-400 text-center">{importError}</p>
+            )}
+          </div>
         </div>
       </div>
     );
