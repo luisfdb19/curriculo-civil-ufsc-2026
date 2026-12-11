@@ -462,7 +462,7 @@ const RecommendationsView = ({
   const blocked = allSubjects.filter(s => s.status === 'blocked');
 
   const [scheduleMap, setScheduleMap] = useState<Record<string, CourseClassOffering[]>>({});
-  const [selectedScheduleSemester, setSelectedScheduleSemester] = useState<string>('20262');
+  const [selectedScheduleSemester, setSelectedScheduleSemester] = useState<string>('20271');
   const [scheduleSemester, setScheduleSemester] = useState<string | null>(null);
   const [scheduleLoading, setScheduleLoading] = useState(false);
 
