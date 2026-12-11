@@ -1,4 +1,4 @@
-import { Subject, SubjectStatus, SubjectAnalysis } from './types';
+import { Subject, SubjectStatus, SubjectAnalysis, SimulatedSemester } from './types';
 import { CURRICULUM, MAX_WEEKLY_HOURS, WEEKS_PER_SEMESTER, REQUIRED_ELECTIVE_HOURS } from './constants';
 
 export const getSubjectsByPhase = (phase: number): Subject[] => {
@@ -198,6 +198,73 @@ export const calculateMinimumSemesters = (currentCompleted: Set<string>, complet
       const hoursPerSemester = MAX_WEEKLY_HOURS * WEEKS_PER_SEMESTER;
       const extraSemesters = Math.ceil(remainingElectiveHours / hoursPerSemester);
       semesters += extraSemesters;
+  }
+
+  return semesters;
+};
+
+/**
+ * Sugere as matérias prioritárias (maior chainWeight, menor fase) para o próximo semestre
+ * respeitando o limite semanal MAX_WEEKLY_HOURS.
+ */
+export const suggestNextSemester = (completedCodes: Set<string>): string[] => {
+  const analysis = analyzeAll(completedCodes);
+  const available = (Object.values(analysis).flat() as SubjectAnalysis[])
+    .filter(item => item.status === 'available')
+    .sort((a, b) => {
+      if (b.chainWeight !== a.chainWeight) return b.chainWeight - a.chainWeight;
+      return a.subject.phase - b.subject.phase;
+    });
+
+  let currentLoad = 0;
+  const selected: string[] = [];
+  for (const item of available) {
+    const weekly = item.subject.hours / WEEKS_PER_SEMESTER;
+    const effective = item.subject.hours > 200 ? MAX_WEEKLY_HOURS : weekly;
+    if (currentLoad + effective <= MAX_WEEKLY_HOURS) {
+      currentLoad += effective;
+      selected.push(item.subject.code);
+    }
+  }
+  return selected;
+};
+
+/**
+ * Simula todos os próximos semestres até concluir as matérias obrigatórias.
+ * No Semestre +1 usa `plannedCodes` (se houver); nos seguintes, usa `suggestNextSemester`.
+ */
+export const simulateFutureSemesters = (
+  completedCodes: Set<string>,
+  plannedCodes: Set<string>
+): SimulatedSemester[] => {
+  const simCompleted = new Set<string>(completedCodes);
+  const semesters: SimulatedSemester[] = [];
+  let offset = 1;
+
+  while (offset <= 20) {
+    let chosenCodes: string[];
+    if (offset === 1 && plannedCodes.size > 0) {
+      chosenCodes = Array.from(plannedCodes).filter(code => !simCompleted.has(code));
+    } else {
+      chosenCodes = suggestNextSemester(simCompleted);
+    }
+
+    if (chosenCodes.length === 0) break;
+
+    const subjects: Subject[] = [];
+    let weeklyHours = 0;
+    for (const code of chosenCodes) {
+      const subj = getSubjectByCode(code);
+      if (!subj) continue;
+      subjects.push(subj);
+      const weekly = subj.hours / WEEKS_PER_SEMESTER;
+      weeklyHours += subj.hours > 200 ? MAX_WEEKLY_HOURS : weekly;
+      simCompleted.add(code);
+    }
+
+    if (subjects.length === 0) break;
+    semesters.push({ semesterOffset: offset, subjects, weeklyHours });
+    offset++;
   }
 
   return semesters;

@@ -1,7 +1,8 @@
+/// <reference types="vite/client" />
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CURRICULUM, TOTAL_PHASES, MAX_WEEKLY_HOURS, WEEKS_PER_SEMESTER, REQUIRED_ELECTIVE_HOURS, MAX_COMPLEMENTARY_HOURS } from './constants';
-import { analyzeAll, getSubjectByCode, calculateMinimumSemesters } from './utils';
+import { analyzeAll, getSubjectByCode, calculateMinimumSemesters, suggestNextSemester, simulateFutureSemesters } from './utils';
 import { SubjectAnalysis, UserSession, Elective } from './types';
 import { 
   CheckCircle2, 
@@ -39,6 +40,7 @@ const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefine
 interface SupabaseProgressRow {
   matricula: string;
   completed_codes: string[] | null;
+  planned_codes: string[] | null;
   electives: Elective[] | null;
   partial_internship_hours: number | null;
   last_login: string | null;
@@ -52,6 +54,7 @@ const supabaseHeaders = (): Record<string, string> => ({
 const toUserSession = (row: SupabaseProgressRow): UserSession => ({
   username: row.matricula,
   completedCodes: row.completed_codes ?? [],
+  plannedCodes: row.planned_codes ?? [],
   electives: row.electives ?? [],
   partialInternshipHours: row.partial_internship_hours ?? 0,
   lastLogin: row.last_login ? new Date(row.last_login) : new Date(),
@@ -81,6 +84,7 @@ const upsertSupabaseProgress = async (session: UserSession): Promise<void> => {
       body: JSON.stringify({
         matricula: session.username,
         completed_codes: session.completedCodes,
+        planned_codes: session.plannedCodes ?? [],
         electives: session.electives,
         partial_internship_hours: session.partialInternshipHours ?? 0,
         last_login: new Date().toISOString(),
@@ -89,6 +93,18 @@ const upsertSupabaseProgress = async (session: UserSession): Promise<void> => {
     }
   );
   if (!res.ok) throw new Error(`Supabase UPSERT failed: ${res.status}`);
+};
+
+const deleteSupabaseProgress = async (matricula: string): Promise<void> => {
+  if (!SUPABASE_URL || !SUPABASE_KEY) return;
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/student_progress?matricula=eq.${encodeURIComponent(matricula)}`,
+    {
+      method: 'DELETE',
+      headers: supabaseHeaders(),
+    }
+  );
+  if (!res.ok) throw new Error(`Supabase DELETE failed: ${res.status}`);
 };
 
 const AuthService = {
@@ -155,30 +171,37 @@ const AuthService = {
     return stored ? JSON.parse(stored) : null;
   },
 
-  saveProgress: (username: string, codes: string[], electives: Elective[], partialInternshipHours: number) => {
+  saveProgress: async (username: string, codes: string[], electives: Elective[], partialInternshipHours: number, plannedCodes: string[] = []): Promise<boolean> => {
     const matricula = username.trim();
     const key = `civil_tracker_${matricula.toLowerCase()}`;
     const session: UserSession = {
       username: matricula,
       completedCodes: codes,
+      plannedCodes,
       electives: electives || [],
       partialInternshipHours,
       lastLogin: new Date(),
     };
     localStorage.setItem(key, JSON.stringify(session));
-    void upsertSupabaseProgress(session).catch(err =>
-      console.error('Failed to save progress to Supabase', err)
-    );
+    try {
+      await upsertSupabaseProgress(session);
+      return true;
+    } catch (err) {
+      console.error('Failed to save progress to Supabase', err);
+      return false;
+    }
   },
 
-  renameUser: (oldUsername: string, newUsername: string, codes: string[], electives: Elective[], partialInternshipHours: number): UserSession => {
-    const oldKey = `civil_tracker_${oldUsername.toLowerCase().trim()}`;
+  renameUser: (oldUsername: string, newUsername: string, codes: string[], electives: Elective[], partialInternshipHours: number, plannedCodes: string[] = []): UserSession => {
+    const oldMatricula = oldUsername.trim();
+    const oldKey = `civil_tracker_${oldMatricula.toLowerCase()}`;
     const newMatricula = newUsername.trim();
     const newKey = `civil_tracker_${newMatricula.toLowerCase()}`;
 
     const newSession: UserSession = {
       username: newMatricula,
       completedCodes: codes,
+      plannedCodes,
       electives: electives,
       partialInternshipHours,
       lastLogin: new Date(),
@@ -187,9 +210,13 @@ const AuthService = {
     localStorage.setItem(newKey, JSON.stringify(newSession));
     localStorage.removeItem(oldKey);
     localStorage.setItem('civil_tracker_active_user', newMatricula);
-    void upsertSupabaseProgress(newSession).catch(err =>
-      console.error('Failed to rename user in Supabase', err)
-    );
+    void upsertSupabaseProgress(newSession)
+      .then(() => {
+        if (oldMatricula.toLowerCase() !== newMatricula.toLowerCase()) {
+          return deleteSupabaseProgress(oldMatricula);
+        }
+      })
+      .catch(err => console.error('Failed to rename user in Supabase', err));
     return newSession;
   },
 
@@ -281,6 +308,11 @@ const PhaseColumn: React.FC<PhaseColumnProps> = ({
                       <span className={`font-black tracking-wide mr-1.5 ${isCompleted ? 'text-emerald-600' : 'text-slate-900'}`}>
                         {subject.code}
                       </span>
+                      {isAvailable && chainWeight >= 3 && (
+                        <span className="inline-block text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 mr-1.5">
+                          Urgente
+                        </span>
+                      )}
                       <span className="opacity-30 mr-1.5">|</span>
                       <span className="font-medium">
                         {subject.name}
@@ -349,6 +381,15 @@ const RecommendationsView = ({
   const blocked = allSubjects.filter(s => s.status === 'blocked');
   
   const [plannedCodes, setPlannedCodes] = useState<Set<string>>(new Set());
+
+  const futureSemesters = useMemo(
+    () => simulateFutureSemesters(completedCodesSet, plannedCodes),
+    [completedCodesSet, plannedCodes]
+  );
+
+  const handleSuggestPlan = () => {
+    setPlannedCodes(new Set(suggestNextSemester(completedCodesSet)));
+  };
   
   // Elective Form State
   const [isElectivesOpen, setIsElectivesOpen] = useState(true);
@@ -413,7 +454,7 @@ const RecommendationsView = ({
     setPlannedCodes(newSet);
   };
 
-  const totalPlannedWeeklyHours = Array.from(plannedCodes).reduce((acc, code) => {
+  const totalPlannedWeeklyHours = (Array.from(plannedCodes) as string[]).reduce<number>((acc, code) => {
     const subj = getSubjectByCode(code);
     if (!subj) return acc;
     const weekly = subj.hours / WEEKS_PER_SEMESTER;
@@ -632,6 +673,52 @@ const RecommendationsView = ({
         )}
       </div>
 
+      {/* Projeção multi-semestre */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 mt-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h3 className="text-base font-bold text-slate-900">Projeção dos Próximos Semestres</h3>
+            <p className="text-xs text-slate-500">
+              Simulação automática até a conclusão das obrigatórias (limite de {MAX_WEEKLY_HOURS}h/sem).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleSuggestPlan}
+            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 transition-colors"
+          >
+            Sugerir grade do próximo semestre
+          </button>
+        </div>
+
+        {futureSemesters.length === 0 ? (
+          <p className="text-sm text-emerald-700 font-medium">Todas as matérias obrigatórias foram concluídas!</p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {futureSemesters.map((sem) => (
+              <div key={sem.semesterOffset} className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-blue-700">
+                    Semestre +{sem.semesterOffset}
+                  </span>
+                  <span className="text-xs font-semibold text-slate-600">
+                    {Math.round(sem.weeklyHours)}h/sem
+                  </span>
+                </div>
+                <ul className="space-y-1.5">
+                  {sem.subjects.map((sub) => (
+                    <li key={sub.code} className="text-xs text-slate-700 flex items-start gap-1.5">
+                      <span className="font-bold text-slate-900 shrink-0">{sub.code}</span>
+                      <span className="truncate" title={sub.name}>{sub.name}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Extension & Internship Panel */}
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm p-4 md:p-6 space-y-4">
         <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2">
@@ -743,8 +830,10 @@ const RecommendationsView = ({
                         </span>
                         <span className="text-[10px] text-slate-400 uppercase tracking-wide">Fase {item.subject.phase}</span>
                         {item.chainWeight > 0 && (
-                          <span className="text-[10px] flex items-center gap-1 text-amber-600 bg-amber-50 px-1.5 rounded-full font-medium">
-                             Bloqueia {item.chainWeight} matérias
+                          <span className={`text-[10px] flex items-center gap-1 px-1.5 rounded-full font-medium ${
+                            item.chainWeight >= 3 ? 'text-amber-800 bg-amber-100 font-bold' : 'text-amber-600 bg-amber-50'
+                          }`}>
+                             {item.chainWeight >= 3 ? 'Urgente · ' : ''}Bloqueia {item.chainWeight} matérias
                           </span>
                         )}
                       </div>
@@ -764,6 +853,52 @@ const RecommendationsView = ({
                 </div>
               );
             })}
+          </div>
+        )}
+      </div>
+
+      {/* Projeção multi-semestre */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 mt-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h3 className="text-base font-bold text-slate-900">Projeção dos Próximos Semestres</h3>
+            <p className="text-xs text-slate-500">
+              Simulação automática até a conclusão das obrigatórias (limite de {MAX_WEEKLY_HOURS}h/sem).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleSuggestPlan}
+            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 transition-colors"
+          >
+            Sugerir grade do próximo semestre
+          </button>
+        </div>
+
+        {futureSemesters.length === 0 ? (
+          <p className="text-sm text-emerald-700 font-medium">Todas as matérias obrigatórias foram concluídas!</p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {futureSemesters.map((sem) => (
+              <div key={sem.semesterOffset} className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-blue-700">
+                    Semestre +{sem.semesterOffset}
+                  </span>
+                  <span className="text-xs font-semibold text-slate-600">
+                    {Math.round(sem.weeklyHours)}h/sem
+                  </span>
+                </div>
+                <ul className="space-y-1.5">
+                  {sem.subjects.map((sub) => (
+                    <li key={sub.code} className="text-xs text-slate-700 flex items-start gap-1.5">
+                      <span className="font-bold text-slate-900 shrink-0">{sub.code}</span>
+                      <span className="truncate" title={sub.name}>{sub.name}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
           </div>
         )}
       </div>
@@ -788,13 +923,22 @@ const App: React.FC = () => {
   const [editNameInput, setEditNameInput] = useState('');
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const internshipDebounceRef = useRef<number | null>(null);
+
+  const persistProgress = (username: string, codes: string[], nextElectives: Elective[], hours: number) => {
+    setSaveStatus('saving');
+    void AuthService.saveProgress(username, codes, nextElectives, hours).then(ok => {
+      setSaveStatus(ok ? 'saved' : 'error');
+    });
+  };
   const analysis = useMemo(() => analyzeAll(completedCodes), [completedCodes]);
 
   const whatsappLink = `https://wa.me/5548991198583?text=${encodeURIComponent("Vim pelo currículo interativo da UFSC e estou interessado em mais serviços")}`;
 
   // Calculate Global Progress (Including Electives)
   const progressStats = useMemo(() => {
-    const allSubjects = Object.values(analysis).flat();
+    const allSubjects = Object.values(analysis).flat() as SubjectAnalysis[];
     const totalMandatoryHours = allSubjects.reduce((acc, s) => acc + s.subject.hours, 0);
     const completedMandatoryHours = allSubjects
       .filter(s => s.status === 'completed')
@@ -868,7 +1012,7 @@ const App: React.FC = () => {
     else newSet.add(code);
     
     setCompletedCodes(newSet);
-    AuthService.saveProgress(user.username, Array.from(newSet) as string[], electives, partialInternshipHours);
+    persistProgress(user.username, Array.from(newSet) as string[], electives, partialInternshipHours);
   };
 
   const extensionElectiveHours = electives.filter(e => e.type === 'extension').reduce((acc, e) => acc + e.hours, 0);
@@ -880,7 +1024,7 @@ const App: React.FC = () => {
       newSet.add('ECV2000');
       setCompletedCodes(newSet);
       if (user) {
-         AuthService.saveProgress(user.username, Array.from(newSet), electives, partialInternshipHours);
+         persistProgress(user.username, Array.from(newSet) as string[], electives, partialInternshipHours);
       }
     }
   }, [internshipValidated, completedCodes, electives, partialInternshipHours, user]);
@@ -895,20 +1039,26 @@ const App: React.FC = () => {
     };
     const newElectives = [...electives, newElective];
     setElectives(newElectives);
-    AuthService.saveProgress(user.username, Array.from(completedCodes), newElectives, partialInternshipHours);
+    persistProgress(user.username, Array.from(completedCodes), newElectives, partialInternshipHours);
   };
 
   const removeElective = (id: string) => {
     if (!user) return;
     const newElectives = electives.filter(e => e.id !== id);
     setElectives(newElectives);
-    AuthService.saveProgress(user.username, Array.from(completedCodes), newElectives, partialInternshipHours);
+    persistProgress(user.username, Array.from(completedCodes), newElectives, partialInternshipHours);
   };
 
   const updateInternshipHours = (hours: number) => {
     if (!user) return;
     setPartialInternshipHours(hours);
-    AuthService.saveProgress(user.username, Array.from(completedCodes), electives, hours);
+    if (internshipDebounceRef.current) {
+      window.clearTimeout(internshipDebounceRef.current);
+    }
+    setSaveStatus('saving');
+    internshipDebounceRef.current = window.setTimeout(() => {
+      persistProgress(user.username, Array.from(completedCodes), electives, hours);
+    }, 400);
   };
 
   const startEditingProfile = () => {
@@ -1082,6 +1232,15 @@ const App: React.FC = () => {
             )}
           </div>
 
+          {saveStatus !== 'idle' && (
+            <span className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${
+              saveStatus === 'saving' ? 'bg-slate-800 text-slate-300' :
+              saveStatus === 'saved' ? 'bg-emerald-950/70 text-emerald-400' :
+              'bg-amber-950/70 text-amber-400'
+            }`}>
+              {saveStatus === 'saving' ? 'Salvando...' : saveStatus === 'saved' ? 'Salvo' : 'Offline'}
+            </span>
+          )}
           <button onClick={handleLogout} className="text-slate-500 hover:text-white transition-colors" title="Sair">
             <LogOut size={18} />
           </button>

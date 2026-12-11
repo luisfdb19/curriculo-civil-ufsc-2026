@@ -36,8 +36,15 @@ export interface Elective {
 export interface UserSession {
   username: string;
   completedCodes: string[];
+  plannedCodes?: string[];
   electives: Elective[];
   partialInternshipHours?: number;
   extensionHours?: number;
   lastLogin: Date;
+}
+
+export interface SimulatedSemester {
+  semesterOffset: number;
+  subjects: Subject[];
+  weeklyHours: number;
 }
