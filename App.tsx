@@ -465,6 +465,9 @@ const RecommendationsView = ({
   const [selectedScheduleSemester, setSelectedScheduleSemester] = useState<string>('20271');
   const [scheduleSemester, setScheduleSemester] = useState<string | null>(null);
   const [scheduleLoading, setScheduleLoading] = useState(false);
+  const [customClassSelection, setCustomClassSelection] = useState<Record<string, string>>({});
+  const [inspectingCode, setInspectingCode] = useState<string | null>(null);
+  const [quickAddCode, setQuickAddCode] = useState<string>('');
 
   const futureSemesters = useMemo(
     () => simulateFutureSemesters(completedCodesSet, plannedCodes, scheduleMap),
@@ -591,7 +594,27 @@ const RecommendationsView = ({
               {scheduleLoading ? ' Carregando...' : ''}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={quickAddCode}
+              onChange={(e) => {
+                if (e.target.value) {
+                  onTogglePlanned(e.target.value);
+                  setQuickAddCode('');
+                }
+              }}
+              className="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-700 max-w-[220px]"
+            >
+              <option value="">+ Adicionar matéria...</option>
+              {available
+                .filter(a => !plannedCodes.has(a.subject.code))
+                .sort((a, b) => b.chainWeight - a.chainWeight)
+                .map(a => (
+                  <option key={a.subject.code} value={a.subject.code}>
+                    {a.subject.code} - {a.subject.name}
+                  </option>
+                ))}
+            </select>
             <label className="text-xs font-medium text-slate-600">Semestre:</label>
             <select
               value={selectedScheduleSemester}
@@ -651,7 +674,10 @@ const RecommendationsView = ({
                 {[2, 3, 4, 5, 6, 7].map((day) => {
                   const dayItems = (Array.from(plannedCodes) as string[])
                     .flatMap((code) => {
-                      const cls = resolvedClasses[code] ?? scheduleMap[code]?.[0];
+                      const cls =
+                    scheduleMap[code]?.find(c => c.classCode === customClassSelection[code]) ??
+                    resolvedClasses[code] ??
+                    scheduleMap[code]?.[0];
                       if (!cls) return [];
                       return cls.slots
                         .filter((s) => s.day === day)
@@ -693,15 +719,32 @@ const RecommendationsView = ({
                           <div
                             key={`${entry.code}-${idx}`}
                             style={{ top: `${topPct}%`, height: `${heightPct}%` }}
-                            title={`${getSubjectByCode(entry.code)?.name ?? entry.code} (${entry.slot.label})`}
-                            className={`absolute left-1 right-1 rounded-lg px-1.5 py-1 text-[10px] border shadow-sm overflow-hidden flex flex-col justify-start ${
+                            onClick={() => setInspectingCode(inspectingCode === entry.code ? null : entry.code)}
+                            title={`${getSubjectByCode(entry.code)?.name ?? entry.code} (${entry.slot.label}) — clique para ver outras turmas`}
+                            className={`absolute left-1 right-1 rounded-lg px-1.5 py-1 text-[10px] border shadow-sm overflow-hidden flex flex-col justify-start cursor-pointer transition-all ${
                               hasOverlap
                                 ? 'bg-red-50/95 border-red-400 text-red-900 z-20'
-                                : 'bg-blue-50/95 border-blue-300 text-slate-800 z-10'
+                                : inspectingCode === entry.code
+                                ? 'bg-blue-100 border-blue-500 text-slate-900 z-20'
+                                : 'bg-blue-50/95 border-blue-300 text-slate-800 z-10 hover:border-blue-500'
                             }`}
                           >
-                            <div className="font-bold text-slate-900 leading-tight truncate">
-                              {getSubjectByCode(entry.code)?.name ?? entry.code}
+                            <div className="flex items-start justify-between gap-1">
+                              <div className="font-bold text-slate-900 leading-tight truncate">
+                                {getSubjectByCode(entry.code)?.name ?? entry.code}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onTogglePlanned(entry.code);
+                                  if (inspectingCode === entry.code) setInspectingCode(null);
+                                }}
+                                title="Remover da grade"
+                                className="text-slate-400 hover:text-red-600 font-bold leading-none px-0.5 shrink-0"
+                              >
+                                ×
+                              </button>
                             </div>
                             <div className="text-[9px] text-blue-700 font-semibold leading-tight">
                               {entry.slot.label.replace(/^\w+\s/, '')} · {entry.code}
@@ -718,6 +761,79 @@ const RecommendationsView = ({
                   );
                 })}
               </div>
+            </div>
+          </div>
+        )}
+
+        {inspectingCode && scheduleMap[inspectingCode] && (
+          <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50/40 p-3">
+            <div className="flex items-center justify-between mb-2">
+              <div className="text-xs font-bold text-slate-900">
+                Turmas de {getSubjectByCode(inspectingCode)?.name ?? inspectingCode} ({inspectingCode})
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectingCode(null)}
+                className="text-xs text-slate-500 hover:text-slate-800"
+              >
+                Fechar
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {scheduleMap[inspectingCode].map((cls) => {
+                const activeCls =
+                  scheduleMap[inspectingCode]?.find(c => c.classCode === customClassSelection[inspectingCode]) ??
+                  resolvedClasses[inspectingCode] ??
+                  scheduleMap[inspectingCode]?.[0];
+                const isSelectedCls = activeCls?.classCode === cls.classCode;
+
+                const conflictWith = (Array.from(plannedCodes) as string[]).find((otherCode) => {
+                  if (otherCode === inspectingCode) return false;
+                  const otherCls =
+                    scheduleMap[otherCode]?.find(c => c.classCode === customClassSelection[otherCode]) ??
+                    resolvedClasses[otherCode] ??
+                    scheduleMap[otherCode]?.[0];
+                  if (!otherCls) return false;
+                  return cls.slots.some(sa =>
+                    otherCls.slots.some(sb => sa.day === sb.day && sa.startMin < sb.endMin && sb.startMin < sa.endMin)
+                  );
+                });
+
+                return (
+                  <button
+                    key={cls.classCode}
+                    type="button"
+                    onClick={() =>
+                      setCustomClassSelection((prev) => ({ ...prev, [inspectingCode]: cls.classCode }))
+                    }
+                    className={`text-left rounded-lg p-2 border text-[11px] transition-all ${
+                      isSelectedCls
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : conflictWith
+                        ? 'bg-red-50/70 border-red-200 text-red-900 hover:border-red-400'
+                        : 'bg-white border-slate-200 text-slate-800 hover:border-blue-400'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between font-bold">
+                      <span>Turma {cls.classCode}</span>
+                      {conflictWith && !isSelectedCls && (
+                        <span className="text-[10px] font-semibold text-red-600">Choque c/ {conflictWith}</span>
+                      )}
+                      {!conflictWith && !isSelectedCls && (
+                        <span className="text-[10px] font-semibold text-emerald-600">Disponível</span>
+                      )}
+                    </div>
+                    <div className={`text-[10px] mt-0.5 ${isSelectedCls ? 'text-blue-100' : 'text-slate-600'}`}>
+                      {cls.slots.map(s => s.label).join(' · ') || 'Horário a definir'}
+                    </div>
+                    {cls.professors.length > 0 && (
+                      <div className={`text-[10px] truncate ${isSelectedCls ? 'text-blue-100' : 'text-slate-500'}`}>
+                        {cls.professors.join(', ')}
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
