@@ -203,51 +203,6 @@ export const calculateMinimumSemesters = (currentCompleted: Set<string>, complet
   return semesters;
 };
 
-export interface ParsedUfscHistory {
-  matricula: string | null;
-  approvedCodes: string[];
-  electives: { name: string; hours: number; code: string }[];
-}
-
-/**
- * Faz o parse do texto extraído do Histórico Síntese de Graduação da UFSC.
- * Regra oficial: aprovado quando Fr === 'FS' e Nota >= 6.0.
- */
-export const parseUfscHistoryText = (text: string): ParsedUfscHistory => {
-  const matriculaMatch = text.match(/Matr[íi]cula:\s*(\d+)/i);
-  const matricula = matriculaMatch ? matriculaMatch[1] : null;
-
-  const approvedSet = new Set<string>();
-  const electivesMap = new Map<string, { name: string; hours: number; code: string }>();
-
-  // Padrão por linha: CODIGO Nome Nota H/A Fr Tipo [Rv]
-  const lineRegex = /\b([A-Z]{3}\d{4})\s+(.+?)\s+(\d+(?:[.,]\d+)?)\s+(\d+)\s+(FS|FI|I|R|V|S)\s+(Ob|Op|Ex)\b/gi;
-  let match: RegExpExecArray | null;
-
-  while ((match = lineRegex.exec(text)) !== null) {
-    const code = match[1].toUpperCase();
-    const name = match[2].trim();
-    const grade = parseFloat(match[3].replace(',', '.'));
-    const hours = parseInt(match[4], 10);
-    const freq = match[5].toUpperCase();
-    const tipo = match[6];
-
-    if (freq === 'FS' && grade >= 6.0) {
-      if (tipo.toLowerCase() === 'ob') {
-        approvedSet.add(code);
-      } else if (tipo.toLowerCase() === 'op') {
-        electivesMap.set(code, { code, name: `${code} - ${name}`, hours });
-      }
-    }
-  }
-
-  return {
-    matricula,
-    approvedCodes: Array.from(approvedSet),
-    electives: Array.from(electivesMap.values()),
-  };
-};
-
 /**
  * Sugere as matérias prioritárias (maior chainWeight, menor fase) para o próximo semestre
  * respeitando o limite semanal MAX_WEEKLY_HOURS.

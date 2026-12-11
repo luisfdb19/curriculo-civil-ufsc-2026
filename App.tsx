@@ -694,28 +694,6 @@ const RecommendationsView = ({
                         <Plus size={16} /> Adicionar Personalizado
                      </button>
                    </form>
-
-          <div className="mt-5 pt-5 border-t border-slate-700/60">
-            <input
-              ref={pdfInputRef}
-              type="file"
-              accept="application/pdf"
-              onChange={handlePdfImport}
-              className="hidden"
-            />
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => pdfInputRef.current?.click()}
-              className="w-full bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 font-semibold py-2.5 px-4 rounded-lg border border-slate-600/60 transition-all flex items-center justify-center gap-2 text-sm"
-            >
-              <BookOpen size={16} />
-              Importar Histórico UFSC (PDF)
-            </button>
-            {importError && (
-              <p className="mt-2 text-xs text-amber-400 text-center">{importError}</p>
-            )}
-          </div>
                 </div>
                 
                 {complementaryHours > MAX_COMPLEMENTARY_HOURS && (
