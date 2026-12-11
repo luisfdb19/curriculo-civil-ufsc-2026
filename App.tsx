@@ -461,15 +461,15 @@ const RecommendationsView = ({
   const completed = allSubjects.filter(s => s.status === 'completed');
   const blocked = allSubjects.filter(s => s.status === 'blocked');
 
-  const futureSemesters = useMemo(
-    () => simulateFutureSemesters(completedCodesSet, plannedCodes),
-    [completedCodesSet, plannedCodes]
-  );
-
   const [scheduleMap, setScheduleMap] = useState<Record<string, CourseClassOffering[]>>({});
   const [selectedScheduleSemester, setSelectedScheduleSemester] = useState<string>('20262');
   const [scheduleSemester, setScheduleSemester] = useState<string | null>(null);
   const [scheduleLoading, setScheduleLoading] = useState(false);
+
+  const futureSemesters = useMemo(
+    () => simulateFutureSemesters(completedCodesSet, plannedCodes, scheduleMap),
+    [completedCodesSet, plannedCodes, scheduleMap]
+  );
 
   useEffect(() => {
     let active = true;

@@ -207,7 +207,10 @@ export const calculateMinimumSemesters = (currentCompleted: Set<string>, complet
  * Sugere as matérias prioritárias (maior chainWeight, menor fase) para o próximo semestre
  * respeitando o limite semanal MAX_WEEKLY_HOURS.
  */
-export const suggestNextSemester = (completedCodes: Set<string>): string[] => {
+export const suggestNextSemester = (
+  completedCodes: Set<string>,
+  scheduleMap?: Record<string, CourseClassOffering[]>
+): string[] => {
   const analysis = analyzeAll(completedCodes);
   const available = (Object.values(analysis).flat() as SubjectAnalysis[])
     .filter(item => item.status === 'available')
@@ -222,6 +225,9 @@ export const suggestNextSemester = (completedCodes: Set<string>): string[] => {
     const weekly = item.subject.hours / WEEKS_PER_SEMESTER;
     const effective = item.subject.hours > 200 ? MAX_WEEKLY_HOURS : weekly;
     if (currentLoad + effective <= MAX_WEEKLY_HOURS) {
+      if (scheduleMap && findScheduleConflicts([...selected, item.subject.code], scheduleMap).length > 0) {
+        continue;
+      }
       currentLoad += effective;
       selected.push(item.subject.code);
     }
@@ -235,7 +241,8 @@ export const suggestNextSemester = (completedCodes: Set<string>): string[] => {
  */
 export const simulateFutureSemesters = (
   completedCodes: Set<string>,
-  plannedCodes: Set<string>
+  plannedCodes: Set<string>,
+  scheduleMap?: Record<string, CourseClassOffering[]>
 ): SimulatedSemester[] => {
   const simCompleted = new Set<string>(completedCodes);
   const semesters: SimulatedSemester[] = [];
@@ -246,7 +253,10 @@ export const simulateFutureSemesters = (
     if (offset === 1 && plannedCodes.size > 0) {
       chosenCodes = Array.from(plannedCodes).filter(code => !simCompleted.has(code));
     } else {
-      chosenCodes = suggestNextSemester(simCompleted);
+      chosenCodes = suggestNextSemester(simCompleted, scheduleMap);
+      if (chosenCodes.length === 0 && scheduleMap) {
+        chosenCodes = suggestNextSemester(simCompleted);
+      }
     }
 
     if (chosenCodes.length === 0) break;
