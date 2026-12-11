@@ -521,15 +521,12 @@ const RecommendationsView = ({
         currentWeeklyLoad += effectiveLoad;
       }
     }
-    setPlannedCodes(newPlanned);
+    if (plannedCodes.size === 0 && newPlanned.size > 0) {
+      onSuggestPlan();
+    }
   }, [available.length]);
 
-  const togglePlanned = (code: string) => {
-    const newSet = new Set(plannedCodes);
-    if (newSet.has(code)) newSet.delete(code);
-    else newSet.add(code);
-    setPlannedCodes(newSet);
-  };
+  const togglePlanned = onTogglePlanned;
 
   const totalPlannedWeeklyHours = (Array.from(plannedCodes) as string[]).reduce<number>((acc, code) => {
     const subj = getSubjectByCode(code);
@@ -1121,7 +1118,7 @@ const App: React.FC = () => {
     if (newSet.has(code)) newSet.delete(code);
     else newSet.add(code);
     setPlannedCodes(newSet);
-    persistProgress(user.username, Array.from(completedCodes), electives, partialInternshipHours, Array.from(newSet));
+    persistProgress(user.username, Array.from(completedCodes), electives, partialInternshipHours, Array.from(newSet) as string[]);
   };
 
   const applySuggestedPlan = () => {
