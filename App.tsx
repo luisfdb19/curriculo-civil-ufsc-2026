@@ -956,39 +956,75 @@ const RecommendationsView = ({
         {plannedCodes.size === 0 ? (
           <p className="text-xs text-slate-500">Selecione matérias acima para montar sua grade semanal.</p>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-            {[
-              { day: 2, label: 'Segunda' },
-              { day: 3, label: 'Terça' },
-              { day: 4, label: 'Quarta' },
-              { day: 5, label: 'Quinta' },
-              { day: 6, label: 'Sexta' },
-              { day: 7, label: 'Sábado' },
-            ].map(({ day, label }) => {
-              const dayItems = (Array.from(plannedCodes) as string[])
-                .flatMap((code) => {
-                  const cls = scheduleMap[code]?.[0];
-                  if (!cls) return [];
-                  return cls.slots
-                    .filter((s) => s.day === day)
-                    .map((slot) => ({
-                      code,
-                      classCode: cls.classCode,
-                      professors: cls.professors,
-                      slot,
-                    }));
-                })
-                .sort((a, b) => a.slot.startMin - b.slot.startMin);
-
-              return (
-                <div key={day} className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 min-h-[120px]">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-2 pb-1 border-b border-slate-200">
+          <div className="overflow-x-auto">
+            <div className="min-w-[760px]">
+              {/* Cabeçalho dos dias */}
+              <div className="grid grid-cols-[56px_repeat(6,1fr)] border-b border-slate-200 pb-2 mb-1">
+                <div className="text-[10px] font-bold text-slate-400 uppercase">Hora</div>
+                {[
+                  { day: 2, label: 'Segunda' },
+                  { day: 3, label: 'Terça' },
+                  { day: 4, label: 'Quarta' },
+                  { day: 5, label: 'Quinta' },
+                  { day: 6, label: 'Sexta' },
+                  { day: 7, label: 'Sábado' },
+                ].map(({ day, label }) => (
+                  <div key={day} className="text-center text-[11px] font-bold uppercase tracking-wider text-slate-600">
                     {label}
                   </div>
-                  {dayItems.length === 0 ? (
-                    <div className="text-[11px] text-slate-400 italic">Livre</div>
-                  ) : (
-                    <div className="space-y-1.5">
+                ))}
+              </div>
+
+              {/* Corpo tipo Google Calendar (07:00 às 22:00) */}
+              <div className="grid grid-cols-[56px_repeat(6,1fr)] relative h-[600px] border border-slate-200 rounded-xl bg-slate-50/40 overflow-hidden">
+                {/* Coluna de horários */}
+                <div className="relative border-r border-slate-200 bg-white">
+                  {[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21].map((hour) => {
+                    const topPct = ((hour * 60 - 420) / 900) * 100;
+                    return (
+                      <div
+                        key={hour}
+                        style={{ top: `${topPct}%` }}
+                        className="absolute left-0 right-0 text-[10px] font-medium text-slate-400 text-right pr-2 -translate-y-2"
+                      >
+                        {String(hour).padStart(2, '0')}:00
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Colunas dos dias */}
+                {[2, 3, 4, 5, 6, 7].map((day) => {
+                  const dayItems = (Array.from(plannedCodes) as string[])
+                    .flatMap((code) => {
+                      const cls = scheduleMap[code]?.[0];
+                      if (!cls) return [];
+                      return cls.slots
+                        .filter((s) => s.day === day)
+                        .map((slot) => ({
+                          code,
+                          classCode: cls.classCode,
+                          professors: cls.professors,
+                          slot,
+                        }));
+                    })
+                    .sort((a, b) => a.slot.startMin - b.slot.startMin);
+
+                  return (
+                    <div key={day} className="relative border-r last:border-r-0 border-slate-200">
+                      {/* Linhas de grade por hora */}
+                      {[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21].map((hour) => {
+                        const topPct = ((hour * 60 - 420) / 900) * 100;
+                        return (
+                          <div
+                            key={hour}
+                            style={{ top: `${topPct}%` }}
+                            className="absolute left-0 right-0 border-t border-slate-200/70 pointer-events-none"
+                          />
+                        );
+                      })}
+
+                      {/* Blocos de aula posicionados */}
                       {dayItems.map((entry, idx) => {
                         const hasOverlap = dayItems.some(
                           (other, oIdx) =>
@@ -996,22 +1032,28 @@ const RecommendationsView = ({
                             entry.slot.startMin < other.slot.endMin &&
                             other.slot.startMin < entry.slot.endMin
                         );
+                        const topPct = Math.max(0, ((entry.slot.startMin - 420) / 900) * 100);
+                        const heightPct = Math.max(4, ((entry.slot.endMin - entry.slot.startMin) / 900) * 100);
+
                         return (
                           <div
                             key={`${entry.code}-${idx}`}
-                            className={`rounded-lg p-2 text-[11px] border ${
+                            style={{ top: `${topPct}%`, height: `${heightPct}%` }}
+                            title={`${getSubjectByCode(entry.code)?.name ?? entry.code} (${entry.slot.label})`}
+                            className={`absolute left-1 right-1 rounded-lg px-1.5 py-1 text-[10px] border shadow-sm overflow-hidden flex flex-col justify-start ${
                               hasOverlap
-                                ? 'bg-red-50 border-red-300 text-red-900'
-                                : 'bg-white border-blue-200 text-slate-800'
+                                ? 'bg-red-50/95 border-red-400 text-red-900 z-20'
+                                : 'bg-blue-50/95 border-blue-300 text-slate-800 z-10'
                             }`}
                           >
-                            <div className="font-bold text-slate-900 leading-snug">
+                            <div className="font-bold text-slate-900 leading-tight truncate">
                               {getSubjectByCode(entry.code)?.name ?? entry.code}
                             </div>
-                            <div className="text-[10px] text-slate-500">{entry.code} · T{entry.classCode}</div>
-                            <div className="text-[10px] font-medium text-blue-700">{entry.slot.label.replace(/^\w+\s/, '')}</div>
+                            <div className="text-[9px] text-blue-700 font-semibold leading-tight">
+                              {entry.slot.label.replace(/^\w+\s/, '')} · {entry.code}
+                            </div>
                             {entry.professors.length > 0 && (
-                              <div className="text-[10px] text-slate-500 truncate" title={entry.professors.join(', ')}>
+                              <div className="text-[9px] text-slate-500 truncate">
                                 {entry.professors.join(', ')}
                               </div>
                             )}
@@ -1019,10 +1061,10 @@ const RecommendationsView = ({
                         );
                       })}
                     </div>
-                  )}
-                </div>
-              );
-            })}
+                  );
+                })}
+              </div>
+            </div>
           </div>
         )}
       </div>
