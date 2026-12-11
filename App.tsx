@@ -32,71 +32,164 @@ import {
   ChevronUp
 } from 'lucide-react';
 
-// --- MOCK BACKEND SERVICE ---
+// --- SUPABASE + LOCAL CACHE SERVICE ---
+const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+
+interface SupabaseProgressRow {
+  matricula: string;
+  completed_codes: string[] | null;
+  electives: Elective[] | null;
+  partial_internship_hours: number | null;
+  last_login: string | null;
+}
+
+const supabaseHeaders = (): Record<string, string> => ({
+  apikey: SUPABASE_KEY ?? '',
+  'Content-Type': 'application/json',
+});
+
+const toUserSession = (row: SupabaseProgressRow): UserSession => ({
+  username: row.matricula,
+  completedCodes: row.completed_codes ?? [],
+  electives: row.electives ?? [],
+  partialInternshipHours: row.partial_internship_hours ?? 0,
+  lastLogin: row.last_login ? new Date(row.last_login) : new Date(),
+});
+
+const fetchSupabaseProgress = async (matricula: string): Promise<UserSession | null> => {
+  if (!SUPABASE_URL || !SUPABASE_KEY) return null;
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/student_progress?matricula=eq.${encodeURIComponent(matricula)}&select=*`,
+    { headers: supabaseHeaders() }
+  );
+  if (!res.ok) throw new Error(`Supabase GET failed: ${res.status}`);
+  const rows: SupabaseProgressRow[] = await res.json();
+  return rows.length > 0 ? toUserSession(rows[0]) : null;
+};
+
+const upsertSupabaseProgress = async (session: UserSession): Promise<void> => {
+  if (!SUPABASE_URL || !SUPABASE_KEY) return;
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/student_progress?on_conflict=matricula`,
+    {
+      method: 'POST',
+      headers: {
+        ...supabaseHeaders(),
+        Prefer: 'resolution=merge-duplicates',
+      },
+      body: JSON.stringify({
+        matricula: session.username,
+        completed_codes: session.completedCodes,
+        electives: session.electives,
+        partial_internship_hours: session.partialInternshipHours ?? 0,
+        last_login: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      }),
+    }
+  );
+  if (!res.ok) throw new Error(`Supabase UPSERT failed: ${res.status}`);
+};
+
 const AuthService = {
   login: async (username: string): Promise<UserSession> => {
-    // Simulate network delay slightly faster for UX
-    await new Promise(resolve => setTimeout(resolve, 400)); 
-    
-    const key = `civil_tracker_${username.toLowerCase().trim()}`;
-    // Save as active user for persistence
-    localStorage.setItem('civil_tracker_active_user', username);
+    const matricula = username.trim();
+    const key = `civil_tracker_${matricula.toLowerCase()}`;
+    localStorage.setItem('civil_tracker_active_user', matricula);
 
-    const stored = localStorage.getItem(key);
-    if (stored) return JSON.parse(stored);
-    
-    const newUser: UserSession = {
-      username,
-      completedCodes: [],
-      electives: [],
-      lastLogin: new Date()
-    };
-    localStorage.setItem(key, JSON.stringify(newUser));
-    return newUser;
+    try {
+      const remote = await fetchSupabaseProgress(matricula);
+      if (remote) {
+        localStorage.setItem(key, JSON.stringify(remote));
+        void upsertSupabaseProgress(remote).catch(err =>
+          console.error('Failed to update last_login in Supabase', err)
+        );
+        return remote;
+      }
+
+      const newUser: UserSession = {
+        username: matricula,
+        completedCodes: [],
+        electives: [],
+        partialInternshipHours: 0,
+        lastLogin: new Date(),
+      };
+      await upsertSupabaseProgress(newUser);
+      localStorage.setItem(key, JSON.stringify(newUser));
+      return newUser;
+    } catch (err) {
+      console.error('Supabase login fallback to localStorage', err);
+      const stored = localStorage.getItem(key);
+      if (stored) return JSON.parse(stored);
+
+      const newUser: UserSession = {
+        username: matricula,
+        completedCodes: [],
+        electives: [],
+        partialInternshipHours: 0,
+        lastLogin: new Date(),
+      };
+      localStorage.setItem(key, JSON.stringify(newUser));
+      return newUser;
+    }
   },
 
-  // New method to restore session
   checkSession: async (): Promise<UserSession | null> => {
     const activeUser = localStorage.getItem('civil_tracker_active_user');
     if (!activeUser) return null;
-    
-    // We can reuse the login logic or fetch directly to avoid delay
-    const key = `civil_tracker_${activeUser.toLowerCase().trim()}`;
-    const stored = localStorage.getItem(key);
-    if (stored) {
-      return JSON.parse(stored);
+
+    const matricula = activeUser.trim();
+    const key = `civil_tracker_${matricula.toLowerCase()}`;
+
+    try {
+      const remote = await fetchSupabaseProgress(matricula);
+      if (remote) {
+        localStorage.setItem(key, JSON.stringify(remote));
+        return remote;
+      }
+    } catch (err) {
+      console.error('Supabase checkSession fallback to localStorage', err);
     }
-    return null;
+
+    const stored = localStorage.getItem(key);
+    return stored ? JSON.parse(stored) : null;
   },
 
   saveProgress: (username: string, codes: string[], electives: Elective[], partialInternshipHours: number) => {
-    const key = `civil_tracker_${username.toLowerCase().trim()}`;
+    const matricula = username.trim();
+    const key = `civil_tracker_${matricula.toLowerCase()}`;
     const session: UserSession = {
-      username,
+      username: matricula,
       completedCodes: codes,
       electives: electives || [],
       partialInternshipHours,
-      lastLogin: new Date()
+      lastLogin: new Date(),
     };
     localStorage.setItem(key, JSON.stringify(session));
+    void upsertSupabaseProgress(session).catch(err =>
+      console.error('Failed to save progress to Supabase', err)
+    );
   },
 
   renameUser: (oldUsername: string, newUsername: string, codes: string[], electives: Elective[], partialInternshipHours: number): UserSession => {
     const oldKey = `civil_tracker_${oldUsername.toLowerCase().trim()}`;
-    const newKey = `civil_tracker_${newUsername.toLowerCase().trim()}`;
-    
+    const newMatricula = newUsername.trim();
+    const newKey = `civil_tracker_${newMatricula.toLowerCase()}`;
+
     const newSession: UserSession = {
-      username: newUsername,
+      username: newMatricula,
       completedCodes: codes,
       electives: electives,
       partialInternshipHours,
-      lastLogin: new Date()
+      lastLogin: new Date(),
     };
 
     localStorage.setItem(newKey, JSON.stringify(newSession));
     localStorage.removeItem(oldKey);
-    // Update active user reference
-    localStorage.setItem('civil_tracker_active_user', newUsername);
+    localStorage.setItem('civil_tracker_active_user', newMatricula);
+    void upsertSupabaseProgress(newSession).catch(err =>
+      console.error('Failed to rename user in Supabase', err)
+    );
     return newSession;
   },
 
