@@ -264,7 +264,7 @@ const PhaseColumn: React.FC<PhaseColumnProps> = ({
 
       {/* Cards Container */}
       <div className="flex-1 overflow-y-auto p-2 space-y-2 custom-scrollbar pb-20">
-        {subjects.map(({ subject, status, missingPrereqs }) => {
+        {subjects.map(({ subject, status, missingPrereqs, chainWeight }) => {
           const isCompleted = status === 'completed';
           const isAvailable = status === 'available';
           const isBlocked = status === 'blocked';
