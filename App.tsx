@@ -2,7 +2,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CURRICULUM, TOTAL_PHASES, MAX_WEEKLY_HOURS, WEEKS_PER_SEMESTER, REQUIRED_ELECTIVE_HOURS, MAX_COMPLEMENTARY_HOURS } from './constants';
-import { analyzeAll, getSubjectByCode, calculateMinimumSemesters, suggestNextSemester, simulateFutureSemesters, parseUfscHistoryText, fetchMatrufscSchedule, findScheduleConflicts } from './utils';
+import { analyzeAll, getSubjectByCode, calculateMinimumSemesters, suggestNextSemester, simulateFutureSemesters, parseUfscHistoryText, fetchMatrufscSchedule, findScheduleConflicts, resolveBestClasses } from './utils';
 import { SubjectAnalysis, UserSession, Elective, CourseClassOffering } from './types';
 import { 
   CheckCircle2, 
@@ -494,6 +494,11 @@ const RecommendationsView = ({
     [plannedCodes, scheduleMap]
   );
 
+  const resolvedClasses = useMemo(
+    () => resolveBestClasses(Array.from(plannedCodes), scheduleMap),
+    [plannedCodes, scheduleMap]
+  );
+
   const handleSuggestPlan = onSuggestPlan;
   
   // Elective Form State
@@ -576,6 +581,148 @@ const RecommendationsView = ({
 
   return (
     <div className="max-w-5xl mx-auto p-4 md:p-6 pb-24 space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+      {/* Grade Semanal (estilo MatrUFSC) */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 mt-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h3 className="text-base font-bold text-slate-900">Grade Semanal</h3>
+            <p className="text-xs text-slate-500">
+              Visualização por dia da semana das matérias selecionadas{scheduleSemester ? ` (base: ${scheduleSemester})` : ''}.
+              {scheduleLoading ? ' Carregando...' : ''}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="text-xs font-medium text-slate-600">Semestre:</label>
+            <select
+              value={selectedScheduleSemester}
+              onChange={(e) => setSelectedScheduleSemester(e.target.value)}
+              className="text-xs font-semibold border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-800"
+            >
+              <option value="20271">2027/1</option>
+              <option value="20262">2026/2</option>
+              <option value="20261">2026/1</option>
+              <option value="20252">2025/2</option>
+              <option value="20251">2025/1</option>
+            </select>
+          </div>
+        </div>
+
+        {plannedCodes.size === 0 ? (
+          <p className="text-xs text-slate-500">Selecione matérias acima para montar sua grade semanal.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <div className="min-w-[760px]">
+              {/* Cabeçalho dos dias */}
+              <div className="grid grid-cols-[56px_repeat(6,1fr)] border-b border-slate-200 pb-2 mb-1">
+                <div className="text-[10px] font-bold text-slate-400 uppercase">Hora</div>
+                {[
+                  { day: 2, label: 'Segunda' },
+                  { day: 3, label: 'Terça' },
+                  { day: 4, label: 'Quarta' },
+                  { day: 5, label: 'Quinta' },
+                  { day: 6, label: 'Sexta' },
+                  { day: 7, label: 'Sábado' },
+                ].map(({ day, label }) => (
+                  <div key={day} className="text-center text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                    {label}
+                  </div>
+                ))}
+              </div>
+
+              {/* Corpo tipo Google Calendar (07:00 às 22:00) */}
+              <div className="grid grid-cols-[56px_repeat(6,1fr)] relative h-[600px] border border-slate-200 rounded-xl bg-slate-50/40 overflow-hidden">
+                {/* Coluna de horários */}
+                <div className="relative border-r border-slate-200 bg-white">
+                  {[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21].map((hour) => {
+                    const topPct = ((hour * 60 - 420) / 900) * 100;
+                    return (
+                      <div
+                        key={hour}
+                        style={{ top: `${topPct}%` }}
+                        className="absolute left-0 right-0 text-[10px] font-medium text-slate-400 text-right pr-2 -translate-y-2"
+                      >
+                        {String(hour).padStart(2, '0')}:00
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Colunas dos dias */}
+                {[2, 3, 4, 5, 6, 7].map((day) => {
+                  const dayItems = (Array.from(plannedCodes) as string[])
+                    .flatMap((code) => {
+                      const cls = resolvedClasses[code] ?? scheduleMap[code]?.[0];
+                      if (!cls) return [];
+                      return cls.slots
+                        .filter((s) => s.day === day)
+                        .map((slot) => ({
+                          code,
+                          classCode: cls.classCode,
+                          professors: cls.professors,
+                          slot,
+                        }));
+                    })
+                    .sort((a, b) => a.slot.startMin - b.slot.startMin);
+
+                  return (
+                    <div key={day} className="relative border-r last:border-r-0 border-slate-200">
+                      {/* Linhas de grade por hora */}
+                      {[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21].map((hour) => {
+                        const topPct = ((hour * 60 - 420) / 900) * 100;
+                        return (
+                          <div
+                            key={hour}
+                            style={{ top: `${topPct}%` }}
+                            className="absolute left-0 right-0 border-t border-slate-200/70 pointer-events-none"
+                          />
+                        );
+                      })}
+
+                      {/* Blocos de aula posicionados */}
+                      {dayItems.map((entry, idx) => {
+                        const hasOverlap = dayItems.some(
+                          (other, oIdx) =>
+                            oIdx !== idx &&
+                            entry.slot.startMin < other.slot.endMin &&
+                            other.slot.startMin < entry.slot.endMin
+                        );
+                        const topPct = Math.max(0, ((entry.slot.startMin - 420) / 900) * 100);
+                        const heightPct = Math.max(4, ((entry.slot.endMin - entry.slot.startMin) / 900) * 100);
+
+                        return (
+                          <div
+                            key={`${entry.code}-${idx}`}
+                            style={{ top: `${topPct}%`, height: `${heightPct}%` }}
+                            title={`${getSubjectByCode(entry.code)?.name ?? entry.code} (${entry.slot.label})`}
+                            className={`absolute left-1 right-1 rounded-lg px-1.5 py-1 text-[10px] border shadow-sm overflow-hidden flex flex-col justify-start ${
+                              hasOverlap
+                                ? 'bg-red-50/95 border-red-400 text-red-900 z-20'
+                                : 'bg-blue-50/95 border-blue-300 text-slate-800 z-10'
+                            }`}
+                          >
+                            <div className="font-bold text-slate-900 leading-tight truncate">
+                              {getSubjectByCode(entry.code)?.name ?? entry.code}
+                            </div>
+                            <div className="text-[9px] text-blue-700 font-semibold leading-tight">
+                              {entry.slot.label.replace(/^\w+\s/, '')} · {entry.code}
+                            </div>
+                            {entry.professors.length > 0 && (
+                              <div className="text-[9px] text-slate-500 truncate">
+                                {entry.professors.join(', ')}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
       
       {/* Disclaimer */}
       <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-start gap-3 text-amber-900 text-sm">
@@ -923,148 +1070,6 @@ const RecommendationsView = ({
                 </div>
               );
             })}
-          </div>
-        )}
-      </div>
-
-      {/* Grade Semanal (estilo MatrUFSC) */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 mt-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <div>
-            <h3 className="text-base font-bold text-slate-900">Grade Semanal</h3>
-            <p className="text-xs text-slate-500">
-              Visualização por dia da semana das matérias selecionadas{scheduleSemester ? ` (base: ${scheduleSemester})` : ''}.
-              {scheduleLoading ? ' Carregando...' : ''}
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <label className="text-xs font-medium text-slate-600">Semestre:</label>
-            <select
-              value={selectedScheduleSemester}
-              onChange={(e) => setSelectedScheduleSemester(e.target.value)}
-              className="text-xs font-semibold border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-800"
-            >
-              <option value="20271">2027/1</option>
-              <option value="20262">2026/2</option>
-              <option value="20261">2026/1</option>
-              <option value="20252">2025/2</option>
-              <option value="20251">2025/1</option>
-            </select>
-          </div>
-        </div>
-
-        {plannedCodes.size === 0 ? (
-          <p className="text-xs text-slate-500">Selecione matérias acima para montar sua grade semanal.</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <div className="min-w-[760px]">
-              {/* Cabeçalho dos dias */}
-              <div className="grid grid-cols-[56px_repeat(6,1fr)] border-b border-slate-200 pb-2 mb-1">
-                <div className="text-[10px] font-bold text-slate-400 uppercase">Hora</div>
-                {[
-                  { day: 2, label: 'Segunda' },
-                  { day: 3, label: 'Terça' },
-                  { day: 4, label: 'Quarta' },
-                  { day: 5, label: 'Quinta' },
-                  { day: 6, label: 'Sexta' },
-                  { day: 7, label: 'Sábado' },
-                ].map(({ day, label }) => (
-                  <div key={day} className="text-center text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                    {label}
-                  </div>
-                ))}
-              </div>
-
-              {/* Corpo tipo Google Calendar (07:00 às 22:00) */}
-              <div className="grid grid-cols-[56px_repeat(6,1fr)] relative h-[600px] border border-slate-200 rounded-xl bg-slate-50/40 overflow-hidden">
-                {/* Coluna de horários */}
-                <div className="relative border-r border-slate-200 bg-white">
-                  {[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21].map((hour) => {
-                    const topPct = ((hour * 60 - 420) / 900) * 100;
-                    return (
-                      <div
-                        key={hour}
-                        style={{ top: `${topPct}%` }}
-                        className="absolute left-0 right-0 text-[10px] font-medium text-slate-400 text-right pr-2 -translate-y-2"
-                      >
-                        {String(hour).padStart(2, '0')}:00
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Colunas dos dias */}
-                {[2, 3, 4, 5, 6, 7].map((day) => {
-                  const dayItems = (Array.from(plannedCodes) as string[])
-                    .flatMap((code) => {
-                      const cls = scheduleMap[code]?.[0];
-                      if (!cls) return [];
-                      return cls.slots
-                        .filter((s) => s.day === day)
-                        .map((slot) => ({
-                          code,
-                          classCode: cls.classCode,
-                          professors: cls.professors,
-                          slot,
-                        }));
-                    })
-                    .sort((a, b) => a.slot.startMin - b.slot.startMin);
-
-                  return (
-                    <div key={day} className="relative border-r last:border-r-0 border-slate-200">
-                      {/* Linhas de grade por hora */}
-                      {[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21].map((hour) => {
-                        const topPct = ((hour * 60 - 420) / 900) * 100;
-                        return (
-                          <div
-                            key={hour}
-                            style={{ top: `${topPct}%` }}
-                            className="absolute left-0 right-0 border-t border-slate-200/70 pointer-events-none"
-                          />
-                        );
-                      })}
-
-                      {/* Blocos de aula posicionados */}
-                      {dayItems.map((entry, idx) => {
-                        const hasOverlap = dayItems.some(
-                          (other, oIdx) =>
-                            oIdx !== idx &&
-                            entry.slot.startMin < other.slot.endMin &&
-                            other.slot.startMin < entry.slot.endMin
-                        );
-                        const topPct = Math.max(0, ((entry.slot.startMin - 420) / 900) * 100);
-                        const heightPct = Math.max(4, ((entry.slot.endMin - entry.slot.startMin) / 900) * 100);
-
-                        return (
-                          <div
-                            key={`${entry.code}-${idx}`}
-                            style={{ top: `${topPct}%`, height: `${heightPct}%` }}
-                            title={`${getSubjectByCode(entry.code)?.name ?? entry.code} (${entry.slot.label})`}
-                            className={`absolute left-1 right-1 rounded-lg px-1.5 py-1 text-[10px] border shadow-sm overflow-hidden flex flex-col justify-start ${
-                              hasOverlap
-                                ? 'bg-red-50/95 border-red-400 text-red-900 z-20'
-                                : 'bg-blue-50/95 border-blue-300 text-slate-800 z-10'
-                            }`}
-                          >
-                            <div className="font-bold text-slate-900 leading-tight truncate">
-                              {getSubjectByCode(entry.code)?.name ?? entry.code}
-                            </div>
-                            <div className="text-[9px] text-blue-700 font-semibold leading-tight">
-                              {entry.slot.label.replace(/^\w+\s/, '')} · {entry.code}
-                            </div>
-                            {entry.professors.length > 0 && (
-                              <div className="text-[9px] text-slate-500 truncate">
-                                {entry.professors.join(', ')}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
           </div>
         )}
       </div>

@@ -449,3 +449,30 @@ export const findScheduleConflicts = (
   }
   return conflicts;
 };
+
+/**
+ * Escolhe automaticamente uma turma por matéria planejada de forma a minimizar
+ * ou eliminar choques de horário entre elas.
+ */
+export const resolveBestClasses = (
+  plannedCodes: string[],
+  scheduleMap: Record<string, CourseClassOffering[]>
+): Record<string, CourseClassOffering> => {
+  const result: Record<string, CourseClassOffering> = {};
+  const ordered = [...plannedCodes].sort(
+    (a, b) => (scheduleMap[a]?.length ?? 99) - (scheduleMap[b]?.length ?? 99)
+  );
+
+  for (const code of ordered) {
+    const options = scheduleMap[code];
+    if (!options?.length) continue;
+
+    const chosenSoFar = Object.values(result);
+    const compatible = options.find((opt) =>
+      chosenSoFar.every((chosen) => !classesOverlap(opt, chosen))
+    );
+    result[code] = compatible ?? options[0];
+  }
+
+  return result;
+};
