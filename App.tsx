@@ -853,7 +853,10 @@ const RecommendationsView = ({
                                 : 'bg-white border-blue-200 text-slate-800'
                             }`}
                           >
-                            <div className="font-bold">{entry.code} · T{entry.classCode}</div>
+                            <div className="font-bold text-slate-900 leading-snug">
+                              {getSubjectByCode(entry.code)?.name ?? entry.code}
+                            </div>
+                            <div className="text-[10px] text-slate-500">{entry.code} · T{entry.classCode}</div>
                             <div className="text-[10px] font-medium text-blue-700">{entry.slot.label.replace(/^\w+\s/, '')}</div>
                             {entry.professors.length > 0 && (
                               <div className="text-[10px] text-slate-500 truncate" title={entry.professors.join(', ')}>
@@ -1161,7 +1164,10 @@ const RecommendationsView = ({
                                 : 'bg-white border-blue-200 text-slate-800'
                             }`}
                           >
-                            <div className="font-bold">{entry.code} · T{entry.classCode}</div>
+                            <div className="font-bold text-slate-900 leading-snug">
+                              {getSubjectByCode(entry.code)?.name ?? entry.code}
+                            </div>
+                            <div className="text-[10px] text-slate-500">{entry.code} · T{entry.classCode}</div>
                             <div className="text-[10px] font-medium text-blue-700">{entry.slot.label.replace(/^\w+\s/, '')}</div>
                             {entry.professors.length > 0 && (
                               <div className="text-[10px] text-slate-500 truncate" title={entry.professors.join(', ')}>
