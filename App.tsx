@@ -2,8 +2,8 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CURRICULUM, TOTAL_PHASES, MAX_WEEKLY_HOURS, WEEKS_PER_SEMESTER, REQUIRED_ELECTIVE_HOURS, MAX_COMPLEMENTARY_HOURS } from './constants';
-import { analyzeAll, getSubjectByCode, calculateMinimumSemesters, suggestNextSemester, simulateFutureSemesters, parseUfscHistoryText } from './utils';
-import { SubjectAnalysis, UserSession, Elective } from './types';
+import { analyzeAll, getSubjectByCode, calculateMinimumSemesters, suggestNextSemester, simulateFutureSemesters, parseUfscHistoryText, fetchMatrufscSchedule, findScheduleConflicts } from './utils';
+import { SubjectAnalysis, UserSession, Elective, CourseClassOffering } from './types';
 import { 
   CheckCircle2, 
   Lock, 
@@ -466,6 +466,33 @@ const RecommendationsView = ({
     [completedCodesSet, plannedCodes]
   );
 
+  const [scheduleMap, setScheduleMap] = useState<Record<string, CourseClassOffering[]>>({});
+  const [scheduleSemester, setScheduleSemester] = useState<string | null>(null);
+  const [scheduleLoading, setScheduleLoading] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setScheduleLoading(true);
+    fetchMatrufscSchedule('20271', '20262')
+      .then(({ semesterUsed, scheduleMap: map }) => {
+        if (!active) return;
+        setScheduleSemester(semesterUsed);
+        setScheduleMap(map);
+      })
+      .catch(err => console.error('Falha ao carregar horários do MatrUFSC', err))
+      .finally(() => {
+        if (active) setScheduleLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const scheduleConflicts = useMemo(
+    () => findScheduleConflicts(Array.from(plannedCodes), scheduleMap),
+    [plannedCodes, scheduleMap]
+  );
+
   const handleSuggestPlan = onSuggestPlan;
   
   // Elective Form State
@@ -749,6 +776,20 @@ const RecommendationsView = ({
 
       {/* Projeção multi-semestre */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 mt-6">
+        {scheduleSemester && (
+          <div className="mb-3 text-[11px] text-slate-500">
+            Horários e professores carregados do MatrUFSC (base: <span className="font-semibold text-slate-700">{scheduleSemester}</span>)
+            {scheduleLoading ? ' · atualizando...' : ''}
+          </div>
+        )}
+        {scheduleConflicts.length > 0 && (
+          <div className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800 space-y-1">
+            <div className="font-bold">Choque de horário detectado no planejamento:</div>
+            {scheduleConflicts.map((c, idx) => (
+              <div key={idx}>• {c.reason}</div>
+            ))}
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div>
             <h3 className="text-base font-bold text-slate-900">Projeção dos Próximos Semestres</h3>
@@ -917,6 +958,19 @@ const RecommendationsView = ({
                       <div className="text-[10px] text-slate-500 mt-0.5">
                         {item.subject.hours} horas totais
                       </div>
+                      {scheduleMap[item.subject.code] && (
+                        <div className="mt-2 space-y-1">
+                          {scheduleMap[item.subject.code].slice(0, 3).map((cls) => (
+                            <div key={cls.classCode} className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200/80 rounded px-2 py-1">
+                              <span className="font-bold text-slate-800 mr-1.5">T{cls.classCode}</span>
+                              <span>{cls.slots.map(s => s.label).join(' · ') || 'Horário a definir'}</span>
+                              {cls.professors.length > 0 && (
+                                <span className="text-slate-500"> — {cls.professors.join(', ')}</span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                    </div>
 
                    <div className="text-right flex-shrink-0 min-w-[60px]">
@@ -933,6 +987,20 @@ const RecommendationsView = ({
 
       {/* Projeção multi-semestre */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 mt-6">
+        {scheduleSemester && (
+          <div className="mb-3 text-[11px] text-slate-500">
+            Horários e professores carregados do MatrUFSC (base: <span className="font-semibold text-slate-700">{scheduleSemester}</span>)
+            {scheduleLoading ? ' · atualizando...' : ''}
+          </div>
+        )}
+        {scheduleConflicts.length > 0 && (
+          <div className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800 space-y-1">
+            <div className="font-bold">Choque de horário detectado no planejamento:</div>
+            {scheduleConflicts.map((c, idx) => (
+              <div key={idx}>• {c.reason}</div>
+            ))}
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div>
             <h3 className="text-base font-bold text-slate-900">Projeção dos Próximos Semestres</h3>

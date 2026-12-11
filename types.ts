@@ -48,3 +48,24 @@ export interface SimulatedSemester {
   subjects: Subject[];
   weeklyHours: number;
 }
+
+export interface ClassScheduleSlot {
+  day: number;
+  dayLabel: string;
+  startMin: number;
+  endMin: number;
+  label: string;
+  room: string;
+}
+
+export interface CourseClassOffering {
+  classCode: string;
+  slots: ClassScheduleSlot[];
+  professors: string[];
+}
+
+export interface ScheduleConflict {
+  codeA: string;
+  codeB: string;
+  reason: string;
+}

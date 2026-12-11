@@ -1,4 +1,4 @@
-import { Subject, SubjectStatus, SubjectAnalysis, SimulatedSemester } from './types';
+import { Subject, SubjectStatus, SubjectAnalysis, SimulatedSemester, ClassScheduleSlot, CourseClassOffering, ScheduleConflict } from './types';
 import { CURRICULUM, MAX_WEEKLY_HOURS, WEEKS_PER_SEMESTER, REQUIRED_ELECTIVE_HOURS } from './constants';
 
 export const getSubjectsByPhase = (phase: number): Subject[] => {
@@ -313,4 +313,129 @@ export const parseUfscHistoryText = (text: string): ParsedUfscHistory => {
     approvedCodes: Array.from(approvedSet),
     electives: Array.from(electivesMap.values()),
   };
+};
+
+const DAY_LABELS: Record<number, string> = {
+  2: 'Seg',
+  3: 'Ter',
+  4: 'Qua',
+  5: 'Qui',
+  6: 'Sex',
+  7: 'Sáb',
+};
+
+const formatMinutes = (totalMin: number): string => {
+  const h = Math.floor(totalMin / 60).toString().padStart(2, '0');
+  const m = (totalMin % 60).toString().padStart(2, '0');
+  return `${h}:${m}`;
+};
+
+export const parseUfscTimeSlot = (raw: string): ClassScheduleSlot | null => {
+  const match = raw.match(/^(\d)\.(\d{2})(\d{2})-(\d+)\s*(?:\/\s*(.+))?$/);
+  if (!match) return null;
+  const day = parseInt(match[1], 10);
+  const hour = parseInt(match[2], 10);
+  const min = parseInt(match[3], 10);
+  const count = parseInt(match[4], 10);
+  const room = (match[5] ?? '').trim();
+
+  const startMin = hour * 60 + min;
+  const endMin = startMin + count * 50;
+  const dayLabel = DAY_LABELS[day] ?? `Dia ${day}`;
+  return {
+    day,
+    dayLabel,
+    startMin,
+    endMin,
+    label: `${dayLabel} ${formatMinutes(startMin)}–${formatMinutes(endMin)}`,
+    room,
+  };
+};
+
+type MatrufscRawClass = [
+  string,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  string[],
+  string[]
+];
+
+type MatrufscRawCourse = [string, string, string, MatrufscRawClass[]];
+
+export const fetchMatrufscSchedule = async (
+  preferredSemester = '20271',
+  fallbackSemester = '20262'
+): Promise<{ semesterUsed: string; scheduleMap: Record<string, CourseClassOffering[]> }> => {
+  const tryFetch = async (sem: string) => {
+    const res = await fetch(
+      `https://raw.githubusercontent.com/caravelahc/beta-matrufsc/gh-pages/data/${sem}.json`
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json() as Promise<{ FLO?: MatrufscRawCourse[] }>;
+  };
+
+  let semesterUsed = preferredSemester;
+  let data: { FLO?: MatrufscRawCourse[] };
+  try {
+    data = await tryFetch(preferredSemester);
+  } catch {
+    semesterUsed = fallbackSemester;
+    data = await tryFetch(fallbackSemester);
+  }
+
+  const scheduleMap: Record<string, CourseClassOffering[]> = {};
+  for (const course of data.FLO ?? []) {
+    const code = course[0]?.toUpperCase();
+    if (!code) continue;
+    const classes = (course[3] ?? []).map((cls) => ({
+      classCode: cls[0],
+      slots: (cls[7] ?? [])
+        .map(parseUfscTimeSlot)
+        .filter((s): s is ClassScheduleSlot => s !== null),
+      professors: cls[8] ?? [],
+    }));
+    if (classes.length > 0) {
+      scheduleMap[code] = classes;
+    }
+  }
+
+  return { semesterUsed, scheduleMap };
+};
+
+const slotsOverlap = (a: ClassScheduleSlot, b: ClassScheduleSlot): boolean =>
+  a.day === b.day && a.startMin < b.endMin && b.startMin < a.endMin;
+
+const classesOverlap = (a: CourseClassOffering, b: CourseClassOffering): boolean =>
+  a.slots.some(sa => b.slots.some(sb => slotsOverlap(sa, sb)));
+
+export const findScheduleConflicts = (
+  plannedCodes: string[],
+  scheduleMap: Record<string, CourseClassOffering[]>
+): ScheduleConflict[] => {
+  const conflicts: ScheduleConflict[] = [];
+  for (let i = 0; i < plannedCodes.length; i++) {
+    for (let j = i + 1; j < plannedCodes.length; j++) {
+      const codeA = plannedCodes[i];
+      const codeB = plannedCodes[j];
+      const classesA = scheduleMap[codeA];
+      const classesB = scheduleMap[codeB];
+      if (!classesA?.length || !classesB?.length) continue;
+
+      const hasCompatiblePair = classesA.some(ca =>
+        classesB.some(cb => !classesOverlap(ca, cb))
+      );
+      if (!hasCompatiblePair) {
+        conflicts.push({
+          codeA,
+          codeB,
+          reason: `Todas as turmas de ${codeA} e ${codeB} têm choque de horário.`,
+        });
+      }
+    }
+  }
+  return conflicts;
 };
