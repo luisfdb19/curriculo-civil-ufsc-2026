@@ -63,7 +63,7 @@ const toUserSession = (row: SupabaseProgressRow): UserSession => ({
 const fetchSupabaseProgress = async (matricula: string): Promise<UserSession | null> => {
   if (!SUPABASE_URL || !SUPABASE_KEY) return null;
   const res = await fetch(
-    `${SUPABASE_URL}/rest/v1/student_progress?matricula=eq.${encodeURIComponent(matricula)}&select=*`,
+    `${SUPABASE_URL}/rest/v1/student_progress?matricula=eq.${encodeURIComponent(matricula)}&select=matricula,completed_codes,planned_codes,electives,partial_internship_hours,last_login`,
     { headers: supabaseHeaders() }
   );
   if (!res.ok) throw new Error(`Supabase GET failed: ${res.status}`);
@@ -263,8 +263,20 @@ const AuthService = {
   }
 };
 
+interface PdfJsLib {
+  GlobalWorkerOptions: { workerSrc: string };
+  getDocument: (src: { data: ArrayBuffer }) => {
+    promise: Promise<{
+      numPages: number;
+      getPage: (n: number) => Promise<{
+        getTextContent: () => Promise<{ items: Array<{ str?: string }> }>;
+      }>;
+    }>;
+  };
+}
+
 const extractTextFromPdf = async (file: File): Promise<string> => {
-  const win = window as unknown as { pdfjsLib?: any };
+  const win = window as unknown as { pdfjsLib?: PdfJsLib };
   if (!win.pdfjsLib) {
     await new Promise<void>((resolve, reject) => {
       const script = document.createElement('script');
@@ -424,6 +436,9 @@ const PhaseColumn: React.FC<PhaseColumnProps> = ({
 const RecommendationsView = ({ 
   analysis, 
   completedCodesSet,
+  plannedCodes,
+  onTogglePlanned,
+  onSuggestPlan,
   electives,
   onAddElective,
   onRemoveElective,
@@ -432,6 +447,9 @@ const RecommendationsView = ({
 }: { 
   analysis: Record<number, SubjectAnalysis[]>, 
   completedCodesSet: Set<string>,
+  plannedCodes: Set<string>,
+  onTogglePlanned: (code: string) => void,
+  onSuggestPlan: () => void,
   electives: Elective[],
   onAddElective: (hours: number, type: 'discipline' | 'complementary' | 'extension', name: string) => void,
   onRemoveElective: (id: string) => void,
@@ -442,17 +460,13 @@ const RecommendationsView = ({
   const available = allSubjects.filter(s => s.status === 'available');
   const completed = allSubjects.filter(s => s.status === 'completed');
   const blocked = allSubjects.filter(s => s.status === 'blocked');
-  
-  const [plannedCodes, setPlannedCodes] = useState<Set<string>>(new Set());
 
   const futureSemesters = useMemo(
     () => simulateFutureSemesters(completedCodesSet, plannedCodes),
     [completedCodesSet, plannedCodes]
   );
 
-  const handleSuggestPlan = () => {
-    setPlannedCodes(new Set(suggestNextSemester(completedCodesSet)));
-  };
+  const handleSuggestPlan = onSuggestPlan;
   
   // Elective Form State
   const [isElectivesOpen, setIsElectivesOpen] = useState(true);
@@ -979,6 +993,7 @@ const App: React.FC = () => {
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const [isCheckingSession, setIsCheckingSession] = useState(true); // New state to prevent flash
   const [completedCodes, setCompletedCodes] = useState<Set<string>>(new Set());
+  const [plannedCodes, setPlannedCodes] = useState<Set<string>>(new Set());
   const [electives, setElectives] = useState<Elective[]>([]);
   const [partialInternshipHours, setPartialInternshipHours] = useState<number>(0);
   const [activeTab, setActiveTab] = useState<'board' | 'stats'>('board');
@@ -991,9 +1006,15 @@ const App: React.FC = () => {
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const internshipDebounceRef = useRef<number | null>(null);
 
-  const persistProgress = (username: string, codes: string[], nextElectives: Elective[], hours: number) => {
+  const persistProgress = (
+    username: string,
+    codes: string[],
+    nextElectives: Elective[],
+    hours: number,
+    nextPlannedCodes: string[] = Array.from(plannedCodes)
+  ) => {
     setSaveStatus('saving');
-    void AuthService.saveProgress(username, codes, nextElectives, hours).then(ok => {
+    void AuthService.saveProgress(username, codes, nextElectives, hours, nextPlannedCodes).then(ok => {
       setSaveStatus(ok ? 'saved' : 'error');
     });
   };
@@ -1033,6 +1054,8 @@ const App: React.FC = () => {
         if (session) {
           setUser(session);
           setCompletedCodes(new Set(session.completedCodes));
+      setPlannedCodes(new Set(session.plannedCodes || []));
+          setPlannedCodes(new Set(session.plannedCodes || []));
           setElectives(session.electives || []);
           setPartialInternshipHours(session.partialInternshipHours || 0);
         }
@@ -1053,6 +1076,7 @@ const App: React.FC = () => {
       const session = await AuthService.login(usernameInput);
       setUser(session);
       setCompletedCodes(new Set(session.completedCodes));
+      setPlannedCodes(new Set(session.plannedCodes || []));
       setElectives(session.electives || []);
       setPartialInternshipHours(session.partialInternshipHours || 0);
     } finally {
@@ -1079,6 +1103,7 @@ const App: React.FC = () => {
       );
       setUser(session);
       setCompletedCodes(new Set(session.completedCodes));
+      setPlannedCodes(new Set(session.plannedCodes || []));
       setElectives(session.electives || []);
       setPartialInternshipHours(session.partialInternshipHours || 0);
     } catch (err) {
@@ -1088,6 +1113,22 @@ const App: React.FC = () => {
       setLoading(false);
       if (pdfInputRef.current) pdfInputRef.current.value = '';
     }
+  };
+
+  const togglePlannedSubject = (code: string) => {
+    if (!user) return;
+    const newSet = new Set(plannedCodes);
+    if (newSet.has(code)) newSet.delete(code);
+    else newSet.add(code);
+    setPlannedCodes(newSet);
+    persistProgress(user.username, Array.from(completedCodes), electives, partialInternshipHours, Array.from(newSet));
+  };
+
+  const applySuggestedPlan = () => {
+    if (!user) return;
+    const suggested = new Set(suggestNextSemester(completedCodes));
+    setPlannedCodes(suggested);
+    persistProgress(user.username, Array.from(completedCodes), electives, partialInternshipHours, Array.from(suggested));
   };
 
   const handleLogout = () => {
@@ -1392,6 +1433,9 @@ const App: React.FC = () => {
              <RecommendationsView 
                analysis={analysis} 
                completedCodesSet={completedCodes}
+               plannedCodes={plannedCodes}
+               onTogglePlanned={togglePlannedSubject}
+               onSuggestPlan={applySuggestedPlan}
                electives={electives}
                onAddElective={addElective}
                onRemoveElective={removeElective}
