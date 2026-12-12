@@ -33,10 +33,16 @@ export interface Elective {
   type: 'discipline' | 'complementary' | 'extension';
 }
 
+export interface PlannerState {
+  classSelection?: Record<string, string>;
+  futurePlans?: Record<number, string[]>;
+}
+
 export interface UserSession {
   username: string;
   completedCodes: string[];
   plannedCodes?: string[];
+  plannerState?: PlannerState;
   electives: Elective[];
   partialInternshipHours?: number;
   extensionHours?: number;

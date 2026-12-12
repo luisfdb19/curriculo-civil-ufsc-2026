@@ -3,7 +3,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CURRICULUM, TOTAL_PHASES, MAX_WEEKLY_HOURS, WEEKS_PER_SEMESTER, REQUIRED_ELECTIVE_HOURS, MAX_COMPLEMENTARY_HOURS } from './constants';
 import { analyzeAll, getSubjectByCode, calculateMinimumSemesters, suggestNextSemester, simulateFutureSemesters, parseUfscHistoryText, fetchMatrufscSchedule, findScheduleConflicts, resolveBestClasses } from './utils';
-import { SubjectAnalysis, UserSession, Elective, CourseClassOffering } from './types';
+import { SubjectAnalysis, UserSession, Elective, CourseClassOffering, PlannerState } from './types';
 import { 
   CheckCircle2, 
   Lock, 
@@ -41,6 +41,7 @@ interface SupabaseProgressRow {
   matricula: string;
   completed_codes: string[] | null;
   planned_codes: string[] | null;
+  planner_state: PlannerState | null;
   electives: Elective[] | null;
   partial_internship_hours: number | null;
   last_login: string | null;
@@ -55,6 +56,7 @@ const toUserSession = (row: SupabaseProgressRow): UserSession => ({
   username: row.matricula,
   completedCodes: row.completed_codes ?? [],
   plannedCodes: row.planned_codes ?? [],
+  plannerState: row.planner_state ?? {},
   electives: row.electives ?? [],
   partialInternshipHours: row.partial_internship_hours ?? 0,
   lastLogin: row.last_login ? new Date(row.last_login) : new Date(),
@@ -63,7 +65,7 @@ const toUserSession = (row: SupabaseProgressRow): UserSession => ({
 const fetchSupabaseProgress = async (matricula: string): Promise<UserSession | null> => {
   if (!SUPABASE_URL || !SUPABASE_KEY) return null;
   const res = await fetch(
-    `${SUPABASE_URL}/rest/v1/student_progress?matricula=eq.${encodeURIComponent(matricula)}&select=matricula,completed_codes,planned_codes,electives,partial_internship_hours,last_login`,
+    `${SUPABASE_URL}/rest/v1/student_progress?matricula=eq.${encodeURIComponent(matricula)}&select=matricula,completed_codes,planned_codes,planner_state,electives,partial_internship_hours,last_login`,
     { headers: supabaseHeaders() }
   );
   if (!res.ok) throw new Error(`Supabase GET failed: ${res.status}`);
@@ -85,6 +87,7 @@ const upsertSupabaseProgress = async (session: UserSession): Promise<void> => {
         matricula: session.username,
         completed_codes: session.completedCodes,
         planned_codes: session.plannedCodes ?? [],
+        planner_state: session.plannerState ?? {},
         electives: session.electives,
         partial_internship_hours: session.partialInternshipHours ?? 0,
         last_login: new Date().toISOString(),
@@ -171,13 +174,14 @@ const AuthService = {
     return stored ? JSON.parse(stored) : null;
   },
 
-  saveProgress: async (username: string, codes: string[], electives: Elective[], partialInternshipHours: number, plannedCodes: string[] = []): Promise<boolean> => {
+  saveProgress: async (username: string, codes: string[], electives: Elective[], partialInternshipHours: number, plannedCodes: string[] = [], plannerState: PlannerState = {}): Promise<boolean> => {
     const matricula = username.trim();
     const key = `civil_tracker_${matricula.toLowerCase()}`;
     const session: UserSession = {
       username: matricula,
       completedCodes: codes,
       plannedCodes,
+      plannerState,
       electives: electives || [],
       partialInternshipHours,
       lastLogin: new Date(),
@@ -437,6 +441,8 @@ const RecommendationsView = ({
   analysis, 
   completedCodesSet,
   plannedCodes,
+  plannerState,
+  onUpdatePlannerState,
   onTogglePlanned,
   onSuggestPlan,
   electives,
@@ -448,6 +454,8 @@ const RecommendationsView = ({
   analysis: Record<number, SubjectAnalysis[]>, 
   completedCodesSet: Set<string>,
   plannedCodes: Set<string>,
+  plannerState: PlannerState,
+  onUpdatePlannerState: (next: PlannerState) => void,
   onTogglePlanned: (code: string) => void,
   onSuggestPlan: () => void,
   electives: Elective[],
@@ -465,25 +473,18 @@ const RecommendationsView = ({
   const [selectedScheduleSemester, setSelectedScheduleSemester] = useState<string>('20271');
   const [scheduleSemester, setScheduleSemester] = useState<string | null>(null);
   const [scheduleLoading, setScheduleLoading] = useState(false);
-  const [customClassSelection, setCustomClassSelection] = useState<Record<string, string>>(() => {
-    try {
-      const saved = localStorage.getItem('civil_tracker_class_selection');
-      return saved ? JSON.parse(saved) : {};
-    } catch {
-      return {};
-    }
-  });
-  useEffect(() => {
-    try {
-      localStorage.setItem('civil_tracker_class_selection', JSON.stringify(customClassSelection));
-    } catch {
-      // ignore storage errors
-    }
-  }, [customClassSelection]);
+  const customClassSelection = plannerState.classSelection ?? {};
+  const futureStepPlans = plannerState.futurePlans ?? {};
+
+  const setCustomClassSelection = (updater: (prev: Record<string, string>) => Record<string, string>) => {
+    onUpdatePlannerState({
+      ...plannerState,
+      classSelection: updater(customClassSelection),
+    });
+  };
   const [inspectingCode, setInspectingCode] = useState<string | null>(null);
   const [quickAddCode, setQuickAddCode] = useState<string>('');
   const [planningStep, setPlanningStep] = useState<number>(1);
-  const [futureStepPlans, setFutureStepPlans] = useState<Record<number, string[]>>({});
 
   const stepCompletedSet = useMemo(() => {
     const base = new Set<string>(completedCodesSet);
@@ -514,11 +515,14 @@ const RecommendationsView = ({
       onTogglePlanned(code);
       return;
     }
-    setFutureStepPlans(prev => {
-      const curr = new Set(prev[planningStep] ?? []);
-      if (curr.has(code)) curr.delete(code);
-      else curr.add(code);
-      return { ...prev, [planningStep]: Array.from(curr) };
+    const nextFuture = { ...futureStepPlans };
+    const curr = new Set(nextFuture[planningStep] ?? []);
+    if (curr.has(code)) curr.delete(code);
+    else curr.add(code);
+    nextFuture[planningStep] = Array.from(curr);
+    onUpdatePlannerState({
+      ...plannerState,
+      futurePlans: nextFuture,
     });
   };
 
@@ -1336,6 +1340,7 @@ const App: React.FC = () => {
   const [isCheckingSession, setIsCheckingSession] = useState(true); // New state to prevent flash
   const [completedCodes, setCompletedCodes] = useState<Set<string>>(new Set());
   const [plannedCodes, setPlannedCodes] = useState<Set<string>>(new Set());
+  const [plannerState, setPlannerState] = useState<PlannerState>({});
   const [electives, setElectives] = useState<Elective[]>([]);
   const [partialInternshipHours, setPartialInternshipHours] = useState<number>(0);
   const [activeTab, setActiveTab] = useState<'board' | 'stats'>('board');
@@ -1353,10 +1358,11 @@ const App: React.FC = () => {
     codes: string[],
     nextElectives: Elective[],
     hours: number,
-    nextPlannedCodes: string[] = Array.from(plannedCodes)
+    nextPlannedCodes: string[] = Array.from(plannedCodes),
+    nextPlannerState: PlannerState = plannerState
   ) => {
     setSaveStatus('saving');
-    void AuthService.saveProgress(username, codes, nextElectives, hours, nextPlannedCodes).then(ok => {
+    void AuthService.saveProgress(username, codes, nextElectives, hours, nextPlannedCodes, nextPlannerState).then(ok => {
       setSaveStatus(ok ? 'saved' : 'error');
     });
   };
@@ -1397,7 +1403,10 @@ const App: React.FC = () => {
           setUser(session);
           setCompletedCodes(new Set(session.completedCodes));
       setPlannedCodes(new Set(session.plannedCodes || []));
+      setPlannerState(session.plannerState || {});
           setPlannedCodes(new Set(session.plannedCodes || []));
+      setPlannerState(session.plannerState || {});
+          setPlannerState(session.plannerState || {});
           setElectives(session.electives || []);
           setPartialInternshipHours(session.partialInternshipHours || 0);
         }
@@ -1419,6 +1428,7 @@ const App: React.FC = () => {
       setUser(session);
       setCompletedCodes(new Set(session.completedCodes));
       setPlannedCodes(new Set(session.plannedCodes || []));
+      setPlannerState(session.plannerState || {});
       setElectives(session.electives || []);
       setPartialInternshipHours(session.partialInternshipHours || 0);
     } finally {
@@ -1446,6 +1456,7 @@ const App: React.FC = () => {
       setUser(session);
       setCompletedCodes(new Set(session.completedCodes));
       setPlannedCodes(new Set(session.plannedCodes || []));
+      setPlannerState(session.plannerState || {});
       setElectives(session.electives || []);
       setPartialInternshipHours(session.partialInternshipHours || 0);
     } catch (err) {
@@ -1455,6 +1466,12 @@ const App: React.FC = () => {
       setLoading(false);
       if (pdfInputRef.current) pdfInputRef.current.value = '';
     }
+  };
+
+  const updatePlannerState = (next: PlannerState) => {
+    setPlannerState(next);
+    if (!user) return;
+    persistProgress(user.username, Array.from(completedCodes), electives, partialInternshipHours, Array.from(plannedCodes), next);
   };
 
   const togglePlannedSubject = (code: string) => {
@@ -1776,6 +1793,8 @@ const App: React.FC = () => {
                analysis={analysis} 
                completedCodesSet={completedCodes}
                plannedCodes={plannedCodes}
+               plannerState={plannerState}
+               onUpdatePlannerState={updatePlannerState}
                onTogglePlanned={togglePlannedSubject}
                onSuggestPlan={applySuggestedPlan}
                electives={electives}
