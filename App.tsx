@@ -465,7 +465,21 @@ const RecommendationsView = ({
   const [selectedScheduleSemester, setSelectedScheduleSemester] = useState<string>('20271');
   const [scheduleSemester, setScheduleSemester] = useState<string | null>(null);
   const [scheduleLoading, setScheduleLoading] = useState(false);
-  const [customClassSelection, setCustomClassSelection] = useState<Record<string, string>>({});
+  const [customClassSelection, setCustomClassSelection] = useState<Record<string, string>>(() => {
+    try {
+      const saved = localStorage.getItem('civil_tracker_class_selection');
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('civil_tracker_class_selection', JSON.stringify(customClassSelection));
+    } catch {
+      // ignore storage errors
+    }
+  }, [customClassSelection]);
   const [inspectingCode, setInspectingCode] = useState<string | null>(null);
   const [quickAddCode, setQuickAddCode] = useState<string>('');
   const [planningStep, setPlanningStep] = useState<number>(1);
