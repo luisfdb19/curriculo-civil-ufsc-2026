@@ -505,10 +505,12 @@ const RecommendationsView = ({
     [stepAnalysis]
   );
 
-  const activePlannedSet = useMemo(
-    () => (planningStep === 1 ? plannedCodes : new Set<string>(futureStepPlans[planningStep] ?? [])),
-    [planningStep, plannedCodes, futureStepPlans]
-  );
+  const activePlannedSet = useMemo(() => {
+    if (planningStep === 1) return plannedCodes;
+    const savedForStep = futureStepPlans[planningStep];
+    if (savedForStep !== undefined) return new Set<string>(savedForStep);
+    return new Set<string>(suggestNextSemester(stepCompletedSet, scheduleMap));
+  }, [planningStep, plannedCodes, futureStepPlans, stepCompletedSet, scheduleMap]);
 
   const toggleActivePlanned = (code: string) => {
     if (planningStep === 1) {
@@ -516,7 +518,11 @@ const RecommendationsView = ({
       return;
     }
     const nextFuture = { ...futureStepPlans };
-    const curr = new Set(nextFuture[planningStep] ?? []);
+    const curr = new Set<string>(
+      nextFuture[planningStep] !== undefined
+        ? nextFuture[planningStep]
+        : suggestNextSemester(stepCompletedSet, scheduleMap)
+    );
     if (curr.has(code)) curr.delete(code);
     else curr.add(code);
     nextFuture[planningStep] = Array.from(curr);
