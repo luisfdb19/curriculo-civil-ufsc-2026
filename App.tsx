@@ -468,6 +468,45 @@ const RecommendationsView = ({
   const [customClassSelection, setCustomClassSelection] = useState<Record<string, string>>({});
   const [inspectingCode, setInspectingCode] = useState<string | null>(null);
   const [quickAddCode, setQuickAddCode] = useState<string>('');
+  const [planningStep, setPlanningStep] = useState<number>(1);
+  const [futureStepPlans, setFutureStepPlans] = useState<Record<number, string[]>>({});
+
+  const stepCompletedSet = useMemo(() => {
+    const base = new Set<string>(completedCodesSet);
+    for (let s = 1; s < planningStep; s++) {
+      const codes = s === 1 ? Array.from(plannedCodes) : (futureStepPlans[s] ?? []);
+      codes.forEach(c => base.add(c));
+    }
+    return base;
+  }, [completedCodesSet, planningStep, plannedCodes, futureStepPlans]);
+
+  const stepAnalysis = useMemo(
+    () => (planningStep === 1 ? analysis : analyzeAll(stepCompletedSet)),
+    [planningStep, analysis, stepCompletedSet]
+  );
+
+  const stepAvailable = useMemo(
+    () => (Object.values(stepAnalysis).flat() as SubjectAnalysis[]).filter(s => s.status === 'available'),
+    [stepAnalysis]
+  );
+
+  const activePlannedSet = useMemo(
+    () => (planningStep === 1 ? plannedCodes : new Set<string>(futureStepPlans[planningStep] ?? [])),
+    [planningStep, plannedCodes, futureStepPlans]
+  );
+
+  const toggleActivePlanned = (code: string) => {
+    if (planningStep === 1) {
+      onTogglePlanned(code);
+      return;
+    }
+    setFutureStepPlans(prev => {
+      const curr = new Set(prev[planningStep] ?? []);
+      if (curr.has(code)) curr.delete(code);
+      else curr.add(code);
+      return { ...prev, [planningStep]: Array.from(curr) };
+    });
+  };
 
   const futureSemesters = useMemo(
     () => simulateFutureSemesters(completedCodesSet, plannedCodes, scheduleMap),
@@ -595,19 +634,38 @@ const RecommendationsView = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg">
+              {[1, 2, 3, 4].map((step) => (
+                <button
+                  key={step}
+                  type="button"
+                  onClick={() => {
+                    setPlanningStep(step);
+                    setInspectingCode(null);
+                  }}
+                  className={`px-2 py-1 rounded text-[11px] font-bold transition-colors ${
+                    planningStep === step
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  Sem +{step}
+                </button>
+              ))}
+            </div>
             <select
               value={quickAddCode}
               onChange={(e) => {
                 if (e.target.value) {
-                  onTogglePlanned(e.target.value);
+                  toggleActivePlanned(e.target.value);
                   setQuickAddCode('');
                 }
               }}
               className="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-700 max-w-[220px]"
             >
               <option value="">+ Adicionar matéria...</option>
-              {available
-                .filter(a => !plannedCodes.has(a.subject.code))
+              {stepAvailable
+                .filter(a => !activePlannedSet.has(a.subject.code))
                 .sort((a, b) => b.chainWeight - a.chainWeight)
                 .map(a => (
                   <option key={a.subject.code} value={a.subject.code}>
@@ -630,8 +688,8 @@ const RecommendationsView = ({
           </div>
         </div>
 
-        {plannedCodes.size === 0 ? (
-          <p className="text-xs text-slate-500">Selecione matérias acima para montar sua grade semanal.</p>
+        {activePlannedSet.size === 0 ? (
+          <p className="text-xs text-slate-500">Selecione matérias acima para montar sua grade semanal do Semestre +{planningStep}.</p>
         ) : (
           <div className="overflow-x-auto">
             <div className="min-w-[760px]">
@@ -672,7 +730,7 @@ const RecommendationsView = ({
 
                 {/* Colunas dos dias */}
                 {[2, 3, 4, 5, 6, 7].map((day) => {
-                  const dayItems = (Array.from(plannedCodes) as string[])
+                  const dayItems = (Array.from(activePlannedSet) as string[])
                     .flatMap((code) => {
                       const cls =
                     scheduleMap[code]?.find(c => c.classCode === customClassSelection[code]) ??
@@ -735,9 +793,9 @@ const RecommendationsView = ({
                               </div>
                               <button
                                 type="button"
-                                onClick={(e) => {
+                                  onClick={(e) => {
                                   e.stopPropagation();
-                                  onTogglePlanned(entry.code);
+                                  toggleActivePlanned(entry.code);
                                   if (inspectingCode === entry.code) setInspectingCode(null);
                                 }}
                                 title="Remover da grade"
